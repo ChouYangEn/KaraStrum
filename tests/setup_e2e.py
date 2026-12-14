@@ -358,8 +358,18 @@ def own(port: int):
             drv.set_window_size(1280, 1000)
             drv.execute_script("document.querySelector('#updX').click()")
             check("index: × hides the banner", wait(drv, "return document.querySelector('#updBanner').hidden"))
-            check("update: dismissed version kept in update.json",
-                  wait(drv, "return true") and json.loads((local / "update.json").read_text("utf-8")).get("dismissed") == "9.9.9")
+            def dismissed_saved(timeout=5.0):  # the × posts /api/update/dismiss: wait for the server to write it
+                end = time.time() + timeout
+                while time.time() < end:
+                    try:
+                        if json.loads((local / "update.json").read_text("utf-8")).get("dismissed") == "9.9.9":
+                            return True
+                    except (OSError, ValueError):
+                        pass
+                    time.sleep(0.1)
+                return False
+
+            check("update: dismissed version kept in update.json", dismissed_saved())
             drv.get(base + "/index.html")
             wait(drv, "return !document.querySelector('#setupBanner').hidden")
             time.sleep(0.5)
