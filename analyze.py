@@ -9,8 +9,9 @@ Outputs <stem>.timeline.json, <stem>.lrc, <stem>.ass, <stem>.mst next to the son
 lyrics.txt may be raw (a YouTube description): --arrange (default auto) drops the title / credits /
 translation lines and orders the lyric lines as they are sung (Whisper transcript of the vocals,
 karastrum/lyrics_prep.py), writes the result back to lyrics.txt (the original is kept next to it as
-<stem>.lyrics.raw.txt) and aligns that. auto = arrange unless the text already is in that form
-([Section] headers and nothing to drop); on = always; off = align the text as given.
+<stem>.lyrics.raw.txt) and aligns that; a lyrics.txt this program wrote is arranged again from that original.
+Lyrics written out in sung order stay as given where the recording agrees. auto = on; off = align the text as
+given.
 Steps: A1 vocal separation, A2 beats / bars, A4 lyrics alignment, A3 chords (--chord-source stems,
 the default: on the htdemucs_6s stems that A5 also uses; on no_vocals when there are none, with
 --strum-analysis off or with --chord-source mix), A5 strum analysis, only with --strum-analysis on
@@ -186,7 +187,7 @@ def arrange_lyrics_file(lyrics_path: Path, text: str, vocals: Path, work: Path, 
     """--arrange: Whisper transcript of the vocals (cached in work/asr.json) -> the lyric lines in sung order
     with [Section] headers (karastrum.lyrics_prep). The arranged text replaces lyrics_path (the text as given
     is kept as <stem>.raw.txt) so the workspace shows what was aligned. Returns (arranged text, per-line
-    (start, end) windows or None for lines placed between their neighbours)."""
+    (start, end) windows or None for lines placed between their neighbours, per-line Whisper anchors)."""
     from karastrum.lyrics_prep import (arrange_lyrics, asr_hotwords, build_lyrics_txt, cached_asr, clean_lyrics,
                                        needs_arrangement)
 
@@ -194,44 +195,28 @@ def arrange_lyrics_file(lyrics_path: Path, text: str, vocals: Path, work: Path, 
     log(f"  arranging: {len(cleaned)} lyric lines ({lang}) after cleaning")
     segs = cached_asr(vocals, work, lang, device, args.asr_model, hotwords=asr_hotwords([l["line"] for l in cleaned]),
                       log=log)
-    _, sung, _ = arrange_lyrics(text, segs, lang, title, log=log)
+    from karastrum.audio import load_audio
+    from karastrum.vocal_activity import singing_spans
+
+    singing = singing_spans(load_audio(vocals, sr=16000)[0])
+    _, sung, _ = arrange_lyrics(text, segs, lang, title, log=log, singing=singing)
     arranged = build_lyrics_txt(sung)
     windows = [s.get("window") for s in sung]
+    anchors = [s.get("anchors") for s in sung]
     if arranged.strip() != text.strip():
         raw_path = lyrics_path.with_name(lyrics_path.stem + ".raw" + lyrics_path.suffix)
         # keep the text the user gave; an arranged text run again (--arrange on) must not replace it
-        if not raw_path.exists() or needs_arrangement(text, title):
+        if not raw_path.exists() or (needs_arrangement(text, title)
+                                     and raw_path.read_text(encoding="utf-8-sig") != text):
             raw_path.write_text(text, encoding="utf-8")
-        lyrics_path.write_text(arranged, encoding="utf-8")
-        log(f"  arranged lyrics written to {lyrics_path.name} (the text as given: {raw_path.name})")
-    return arranged, windows
+        # unchanged files keep their time: the alignment cache (align.json) stays valid
+        if lyrics_path.read_text(encoding="utf-8-sig") != arranged:
+            lyrics_path.write_text(arranged, encoding="utf-8")
+            log(f"  arranged lyrics written to {lyrics_path.name} (the text as given: {raw_path.name})")
+    return arranged, windows, anchors
 
 
-def arrangement_windows(lyrics_path: Path, text: str, vocals: Path, work: Path, lang: str, device: str, args,
-                        title: str):
-    """An already arranged lyrics.txt (--arrange auto, nothing to rewrite): the arrangement is run again on the
-    cached transcript - from the text the user gave (<stem>.raw.txt, kept by arrange_lyrics_file) when it is
-    there, else from the file's distinct stanzas - and, when it reproduces the file's lines exactly, its
-    per-line windows are used, so a second analysis aligns like the first. An edited file (or a different
-    result) gets None: the ASR text matching finds the windows."""
-    from karastrum.align import parse_lyrics
-    from karastrum.lyrics_prep import arrange_lyrics, asr_hotwords, cached_asr, distinct_blocks_text
 
-    try:
-        hot = asr_hotwords([l["line"] for l in parse_lyrics(text)])
-        segs = cached_asr(vocals, work, lang, device, args.asr_model, hotwords=hot, log=log)
-        raw_path = lyrics_path.with_name(lyrics_path.stem + ".raw" + lyrics_path.suffix)
-        # the file lists every repeat; the arrangement starts from each stanza once (as a description does)
-        source = raw_path.read_text(encoding="utf-8-sig") if raw_path.exists() else distinct_blocks_text(text)
-        _, sung, _ = arrange_lyrics(source, segs, lang, title, log=lambda m: None)
-    except Exception as e:  # noqa: BLE001 - the ASR text matching is always there
-        log(f"  arrangement unavailable ({type(e).__name__}); ASR text matching")
-        return None
-    if [s["line"] for s in sung] != [l["line"] for l in parse_lyrics(text)]:
-        log("  lyrics differ from what is heard (kept as given); ASR text matching")
-        return None
-    log("  line windows reused from the lyrics arrangement")
-    return [s.get("window") for s in sung]
 
 
 def main(argv=None):
@@ -260,8 +245,9 @@ def main(argv=None):
     ap.add_argument("--asr-model", default="large-v3", help="Whisper model for rough positioning")
     ap.add_argument("--no-asr", action="store_true", help="skip ASR; pure global forced alignment (no arrangement)")
     ap.add_argument("--arrange", default="auto", choices=["auto", "on", "off"],
-                    help="order the lyric lines as sung (ASR) and drop title / credits / translations before "
-                         "aligning; auto = unless lyrics.txt already has [Section] headers and nothing to drop")
+                    help="order the lyric lines as sung (ASR: the text order where the recording agrees, repeats "
+                         "as sung, lines never sung dropped) and drop title / credits / translations before "
+                         "aligning; auto = on; off = align the text exactly as given")
     ap.add_argument("--asr-prompt", action="store_true", help="give Whisper the lyrics as initial prompt")
     ap.add_argument("--min-confidence", type=float, default=0.25,
                     help="0..1 rank-based line confidence; lines below are interpolated + flagged")
@@ -298,7 +284,17 @@ def main(argv=None):
     from karastrum.align import detect_language, parse_lyrics as _parse
     from karastrum.lyrics_prep import clean_lyrics, needs_arrangement
 
-    arrange = args.arrange == "on" or (args.arrange == "auto" and needs_arrangement(lyrics_text, title))
+    # lyrics.txt next to a <stem>.lyrics.raw.txt is an arrangement this program wrote from that text (the server
+    # deletes the .raw.txt when the user sends other lyrics, so it was not edited since): the original is
+    # arranged again, so an arrangement of an older version (or of a poorer transcript) is replaced
+    raw_path = args.lyrics.with_name(args.lyrics.stem + ".raw" + args.lyrics.suffix)
+    arrange_source = None
+    if args.arrange != "off" and raw_path.exists() and not needs_arrangement(lyrics_text, title):
+        arrange_source = raw_path.read_text(encoding="utf-8-sig")
+    # auto (= on): every text is arranged - the text order is the free path of the arrangement, so lyrics written
+    # out in sung order stay as they are where the recording agrees; repeats it sings more or less often, lines
+    # it never sings and title / credit lines are what changes. off: aligned exactly as given.
+    arrange = args.arrange != "off"
     if arrange and args.no_asr:
         log("  --no-asr: the lyrics are aligned as given (arranging them needs the ASR)")
         arrange = False
@@ -372,14 +368,14 @@ def main(argv=None):
     log("[A4] lyrics " + ("arrangement + forced alignment" if arrange else "forced alignment"))
     from karastrum.align import align_lyrics, parse_lyrics
 
-    windows = None
+    windows = anchors = None
     if arrange:
-        lyrics_text, windows = arrange_lyrics_file(args.lyrics, lyrics_text, vocals, work, lang, device, args, title)
-    elif args.arrange != "off" and not args.no_asr:
-        windows = arrangement_windows(args.lyrics, lyrics_text, vocals, work, lang, device, args, title)
+        lyrics_text, windows, anchors = arrange_lyrics_file(args.lyrics, arrange_source or lyrics_text, vocals, work,
+                                                            lang, device, args, title)
     lines = parse_lyrics(lyrics_text)
     akey = hashlib.sha1((lyrics_text + f"|{args.lang}|{args.no_asr}|{args.asr_prompt}|{json.dumps(windows)}|"
-                         f"{args.asr_model}|{args.min_confidence}|{_code('align')}").encode()).hexdigest()
+                         f"{args.asr_model}|{args.min_confidence}|{json.dumps(anchors)}|"
+                         f"{_code('align')}").encode()).hexdigest()
     ac = None if args.force else _cache(work / "align.json", [vocals, args.lyrics], key=akey)
     if ac:
         log("  [cache] align.json")
@@ -388,7 +384,7 @@ def main(argv=None):
         lyrics, lang = align_lyrics(lines, vocals, duration, lang=lang if arrange or windows else args.lang, device=device,
                                     asr_model=args.asr_model, use_asr=not args.no_asr,
                                     asr_prompt=args.asr_prompt, min_conf=args.min_confidence,
-                                    work_dir=work, windows=windows, log=log)
+                                    work_dir=work, windows=windows, anchors=anchors, log=log)
         _save(work / "align.json", {"lyrics": lyrics, "lang": lang}, key=akey)
     timings["A4_alignment"] = time.time() - t0
 
