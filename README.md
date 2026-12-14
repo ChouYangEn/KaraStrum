@@ -23,7 +23,8 @@
 **實際做過**
 - 作者自己試用過基本流程（貼連結與歌詞、分析、開播放器）可以使用；試用的真實歌曲都是中文，英文只用合成測試歌測過。
 - 播放器、歌譜放映、首頁、設定、安全性、匯出頁的瀏覽器自動測試（Selenium＋Edge）有跑並通過。
-- 匯出的 `.mst` 與網頁匯出的內容在曲庫歌曲上逐位元組相同；0.3.0 Windows 安裝檔已放上 [Releases](https://github.com/ChouYangEn/KaraStrum/releases)，下載後的 SHA-256 與附檔相符。
+- 匯出的 `.mst` 與網頁匯出的內容在曲庫歌曲上逐位元組相同；0.4.0 Windows 安裝檔已放上 [Releases（最新版）](https://github.com/ChouYangEn/KaraStrum/releases/latest)，下載後的 SHA-256 與附檔相符。
+- 歌詞與和弦在 29 首中文敬拜歌上實測（歌詞人工標註 15 首，直接貼 YouTube 說明欄）：放對的行 98.9%、找到的行 97.8%，和弦對原譜 F1 0.578；測試方法、數據與 0.3.0 退步的原因見[品質報告](docs/reports/2026-12-quality-regression.md)。
 
 **還沒做**
 - 難歌（混音厚、速度快、人聲突出）的和弦與刷法準確度較低（[#1](https://github.com/ChouYangEn/KaraStrum/issues/1)）；中文以外的語言沒用真人錄音測過（[#2](https://github.com/ChouYangEn/KaraStrum/issues/2)）。
@@ -36,7 +37,7 @@
 ## 使用前須知
 
 - **環境與硬體**：安裝版只支援 Windows 10／11 64 位元；原始碼版需要 Python 3.10–3.13，不需要 ffmpeg 或 C 編譯器。沒有 NVIDIA 顯示卡也能用 CPU 跑，比較慢：一首 3 分 42 秒的歌實測 GPU 約 33 秒、只用 CPU 約 2.6 分鐘（RTX 4070 那台，見 [執行時間](docs/architecture.md#執行時間)）。
-- **需不需要 AI 帳號**：不需要。沒有呼叫雲端 AI、不用 API key、不用登入 Claude 或任何帳號、沒有 token 費用；用的是在你電腦上跑的模型（Demucs 分離人聲、beat_this 抓拍點、Whisper 找句子位置、wav2vec2 對齊逐字時間）。
+- **需不需要 AI 帳號**：不需要。沒有呼叫雲端 AI、不用 API key、不用登入 Claude 或任何帳號、沒有 token 費用；用的是在你電腦上跑的模型（Demucs 分離人聲、beat_this 抓拍點、Whisper 找句子位置、wav2vec2 對齊逐字時間；中文歌可選用 Qwen3-ASR 做第二份逐字稿）。
 - **第一次會下載什麼**：安裝版在設定頁下載分析元件與模型，約 4 GB（CPU）或約 7 GB（NVIDIA 顯示卡）；原始碼版第一次分析下載約 4.5 GB 模型。之後可以離線分析。
 - **準確度預期**：和弦辨識是訊號處理的推估，難歌效果有限；播放器和歌譜裡**灰色加點線的和弦就是不確定的**，點一下就能改。
 - **YouTube 影片說明請只留歌詞**：「從影片說明帶入」的內容常夾著歌名、詞曲製作名單、翻譯、連結。「整理歌詞」會用語音辨識挑出歌詞行、排成演唱順序（原文另存一份），但它只是輔助、不保證清乾淨；歌詞以外的文字會干擾對齊，分析前請檢查，只留歌詞。
@@ -64,7 +65,7 @@
 
 ### 方法一：Windows 安裝包（給教會同工，不用裝 Python）
 
-1. 到 [Releases](https://github.com/ChouYangEn/KaraStrum/releases) 下載 `KaraStrum-Setup-x.y.z.exe`（Windows 10／11 64 位元），雙擊安裝，不需要系統管理員。出現「Windows 已保護您的電腦」時按「其他資訊」→「仍要執行」（安裝檔沒有簽章）。
+1. 到 [Releases 的最新版](https://github.com/ChouYangEn/KaraStrum/releases/latest) 下載 `KaraStrum-Setup-x.y.z.exe`（Windows 10／11 64 位元），雙擊安裝，不需要系統管理員。出現「Windows 已保護您的電腦」時按「其他資訊」→「仍要執行」（安裝檔沒有簽章）。
 2. 從開始功能表或桌面的 **KaraStrum** 啟動。會出現一個小視窗（使用期間不要關），瀏覽器自動打開首頁。
 3. 第一次使用到首頁的「**設定**」按「開始安裝」：下載分析元件與模型約 4 GB（NVIDIA 顯示卡約 7 GB），只要做一次，中斷了再按一次會接著下載。裝完會自動自我檢查，沒通過會列出是哪一項。
 4. 設定頁提示缺少「Microsoft Visual C++ 執行階段」時，先點頁面上的微軟連結裝好它（這一步需要系統管理員）。
