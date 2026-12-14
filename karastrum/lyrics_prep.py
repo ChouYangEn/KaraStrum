@@ -2,9 +2,12 @@
 
 1. clean_lyrics(): keep only real lyric lines of one language. Drops titles (《...》, the song title),
    credits (詞／曲／編曲／© / CCLI / "translated by" ...), links, prose paragraphs, bare section names
-   ("Verse1", "Chorus", "副歌" -> become [Section] headers) and interleaved translation lines. Lines are told
-   apart by script (karastrum.languages.line_script); two languages of the same script (e.g. Spanish lyrics
-   + English translation) by stop words.
+   ("Verse1", "Chorus", "副歌" -> become [Section] headers), instructions ("Repeat Chorus x2", "副歌重複兩次")
+   and interleaved translation lines. A label in front of a lyric ("[Verse] 在乾旱…", "Chorus: …", "副歌：…",
+   "男：…") is taken off (a section label starts that section); a row holding several lyric lines
+   ("[Verse] l1 l2 l3 l4") is split into lines. Lines are told apart by script
+   (karastrum.languages.line_script); two languages of the same script (e.g. Spanish lyrics + English
+   translation) by stop words.
 2. arrange_lines(): descriptions list every stanza once, but songs repeat them; a text that already lists
    every repeat is followed as given. The text lines form a grammar (next line free, back to a stanza start
    cheap, anything else dear) and ONE best path through it explains the whole Whisper transcript of the
@@ -59,6 +62,43 @@ PROSE_WORDS = re.compile(r"歡迎|欢迎|訂閱|订阅|點讚|点赞|按讚|頻�
                          r"購買|购买|下載|下载|專輯|专辑|官網|官网|網站|网站|事工|代禱|代祷|小鈴鐺|贊助|赞助|支持我們|"
                          r"支持我们|請|请|您")
 MAX_HEADER_LEN = 12  # a [bracketed] line longer than this (and not a section word) is a title, not a header
+# a label in front of the lyric on the same line: "[Verse] 在乾旱…", "【副歌】住在…", "Chorus: …", "Chour: …" (typos
+# are short Latin words), "V1: …", "副歌：…", and singer labels ("男：", "女：", "合：", "(All)") that name no section
+_LABEL = rf"{SECTION_WORD}\s*[\d一二三四五六七八九]*|[A-Za-z]{{1,8}}\s*\d{{0,2}}"
+SINGER_WORD = r"男|女|合|眾|众|領|领|齊|齐|all|men|women|solo|leader"
+SECTION_CODE = re.compile(r"(?:[VCBTI]|PC|CH|Ch|Pre|Vs)\s*\d{0,2}")  # V1, C, B2, PC, Pre
+CODE_NAMES = {"V": "Verse", "VS": "Verse", "C": "Chorus", "CH": "Chorus", "B": "Bridge", "T": "Tag", "I": "Intro",
+              "PC": "Pre-Chorus", "PRE": "Pre-Chorus"}
+# ... or a clear section name and a space: "Verse 1 在乾旱…", "副歌 住在…"
+_PLAIN_LABEL = (r"(?:pre[\s\-]?chorus|verse|chorus|bridge|tag|refrain|主歌|副歌|導歌|导歌|橋段|桥段|前副歌|預備副歌)"
+                r"\s*[\d一二三四五六七八九]*")
+INLINE_LABEL = re.compile(
+    rf"^\s*(?:[\[【(（]\s*(?P<b>{_LABEL}|{SINGER_WORD})\s*[\]】)）]\s*[:：]?|(?P<c>{_LABEL}|{SINGER_WORD})\s*[:：]"
+    rf"|(?P<d>{_PLAIN_LABEL})\s+(?=[^\x00-\x7f]))\s*(?P<rest>\S.*)$", re.I)
+# instructions, not lyrics: "Repeat Chorus x2", "(重複副歌)", "副歌重複兩次", "Chorus x2", "x2"
+INSTRUCTION = re.compile(
+    rf"^[\(（\[【]?\s*(?:repeat\b|重複|重复|反覆|反复|[xX×]\s*\d+\s*[\)）\]】]?$)"
+    rf"|(?:{SECTION_WORD}).*(?:重複|重复|反覆|反复|[xX×]\s*\d|\d\s*[xX×]|[一兩两二三四2-4]\s*[次遍]|again)", re.I)
+INSTRUCTION_MAX_UNITS = 12
+# a singer label inside the line: "讚美祢 女：敬拜祢", "(合) 哈利路亞"
+SINGER_ANY = re.compile(rf"(?:^|(?<=\s))(?:[\(（\[【]\s*(?:{SINGER_WORD})\s*[\)）\]】]\s*[:：]?|(?:{SINGER_WORD})\s*[:：])\s*",
+                        re.I)
+# several lyric lines written on one row ("[Verse] 在乾旱無水之地 我渴慕祢 在曠野無人之處 我尋求祢 …"): a CJK line
+# longer than ROW_MIN_UNITS made of >= 3 short chunks (spaces / punctuation, each <= ROW_CHUNK_MAX units) is
+# split between chunks into lines as close to ROW_LINE_UNITS units as possible (at most ROW_LINE_MAX). A prose
+# sentence has longer clauses.
+ROW_MIN_UNITS = 20
+ROW_CHUNK_MAX = 16          # 12 when the row reads like a sentence (comma and full stop, PROSE_SENTENCE)
+ROW_CHUNK_MAX_SENTENCE = 12
+ROW_LINE_UNITS = 12
+ROW_LINE_MAX = 16
+# ... and where the recording shows the singer's pauses (resplit_rows), a break at a pause longer than
+# ROW_PAUSE_REF times the row's usual gap between two units is cheaper by ROW_PAUSE_W per unit of excess
+# (measured on 15 songs: between two lines the pause is 2.3x the usual gap, inside a line 1.3x)
+ROW_PAUSE_REF = 1.8
+ROW_PAUSE_CAP = 4.0
+ROW_PAUSE_W = 10.0
+_ROW_CHUNK = re.compile(r"[^\s，,、；;。！!？?]+[，,、；;。！!？?]*")
 
 
 def _line_lang(line: str) -> str | None:
@@ -119,11 +159,83 @@ def is_section_header(line: str, title: str | None = None) -> str | None:
     return name
 
 
-def _section_name(m: re.Match) -> str:
-    name = re.sub(r"^[\(（\[【]|[\)）\]】]|[:：]$", "", m.group(1)).strip()
+def _section_name(m: re.Match | str) -> str:
+    name = re.sub(r"^[\(（\[【]|[\)）\]】]|[:：]$", "", m if isinstance(m, str) else m.group(1)).strip()
     name = re.sub(r"\s*[xX×]\s*\d+$", "", name).strip()
     name = re.sub(r"(?<=[A-Za-z])(\d)", r" \1", name)  # Verse1 -> Verse 1
     return name
+
+
+def _is_instruction(line: str) -> bool:
+    return bool(INSTRUCTION.search(line)) and len(UNIT_RE.findall(line)) <= INSTRUCTION_MAX_UNITS
+
+
+def _inline_label(line: str, title: str | None = None):
+    """"[Verse] 在乾旱…" -> ("Verse", "在乾旱…"); singer labels ("男：…") -> ("", rest); no label -> (None, line).
+    Credits ("詞曲：…") are not labels (clean_lyrics drops them before)."""
+    m = INLINE_LABEL.match(line)
+    if not m or not UNIT_RE.search(m.group("rest")):
+        return None, line
+    lab = (m.group("b") or m.group("c") or m.group("d")).strip()
+    rest = m.group("rest")
+    section_word = bool(re.search(SECTION_WORD, lab, re.I))
+    if (not section_word and not re.fullmatch(SINGER_WORD, lab, re.I) and not SECTION_CODE.fullmatch(lab)
+            and not re.search(r"[^\x00-\x7f]", rest)):
+        return None, line  # "Key: G", "Tempo: 72" in an English description: a typo label only before CJK lyrics
+    if _is_title(rest, title) and not section_word:
+        return None, line  # "【MV】歌名" is a title line
+    if re.fullmatch(SINGER_WORD, lab, re.I):
+        return "", m.group("rest").strip()
+    code = SECTION_CODE.fullmatch(lab)
+    if code and not section_word:  # V1 -> Verse 1, PC -> Pre-Chorus
+        head = re.match(r"[A-Za-z]+", lab).group(0)
+        lab = CODE_NAMES[head.upper() if len(head) > 1 and head.upper() in CODE_NAMES else head[0].upper()] + lab[len(head):]
+    return _section_name(lab), m.group("rest").strip()
+
+
+def _row_chunks(line: str, script: str):
+    """[(start, end, units)] of the chunks of a row holding several lyric lines (see ROW_MIN_UNITS), else None."""
+    if script not in ("zh", "ja", "ko") or len(UNIT_RE.findall(line)) <= ROW_MIN_UNITS or PROSE_WORDS.search(line):
+        return None
+    chunks = [(m.start(), m.end(), len(UNIT_RE.findall(m.group(0)))) for m in _ROW_CHUNK.finditer(line)]
+    chunks = [c for c in chunks if c[2]]
+    if len(chunks) < 3 or max(c[2] for c in chunks) > (ROW_CHUNK_MAX_SENTENCE if PROSE_SENTENCE.search(line)
+                                                        else ROW_CHUNK_MAX):
+        return None
+    return chunks
+
+
+def _split_chunks(line: str, chunks, pauses=None) -> list[str]:
+    """Split a row between its chunks into lines near ROW_LINE_UNITS units (at most ROW_LINE_MAX); a line costs
+    (units - target)^2. pauses[b] (optional): the sung pause between chunk b and b + 1 relative to the row's
+    usual gap between two units; a break where the singer pauses longer than ROW_PAUSE_REF is cheaper."""
+    n = len(chunks)
+    best = [0.0] + [math.inf] * n  # best[j]: cost of splitting chunks[:j]
+    back = [0] * (n + 1)
+    for j in range(1, n + 1):
+        brk = 0.0
+        if pauses is not None and j < n and pauses[j - 1] is not None:
+            brk = -ROW_PAUSE_W * (min(pauses[j - 1], ROW_PAUSE_CAP) - ROW_PAUSE_REF)
+        k = 0
+        for i in range(j - 1, -1, -1):
+            k += chunks[i][2]
+            if k > ROW_LINE_MAX and i < j - 1:
+                break
+            c = best[i] + (k - ROW_LINE_UNITS) ** 2 + brk
+            if c < best[j]:
+                best[j], back[j] = c, i
+    out, j = [], n
+    while j:
+        i = back[j]
+        out.append(line[chunks[i][0]:chunks[j - 1][1]].strip())
+        j = i
+    return out[::-1]
+
+
+def _split_row(line: str, script: str) -> list[str]:
+    """A row holding several lyric lines -> the lines (see ROW_MIN_UNITS); any other line -> [line]."""
+    chunks = _row_chunks(line, script)
+    return [line] if chunks is None else _split_chunks(line, chunks)
 
 
 def clean_lyrics(text: str, lang: str = "auto", title: str | None = None):
@@ -144,20 +256,34 @@ def clean_lyrics(text: str, lang: str = "auto", title: str | None = None):
         if (SECTION_RE.match(l) or BARE_SECTION.match(l) or JUNK.search(l) or CREDIT.search(l)
                 or DATE_LIKE.search(l) or EMOJI_LEAD.match(l) or PROSE_END.search(l)):
             return True
-        n_units = len(UNIT_RE.findall(l))
-        if n_units > MAX_LINE_UNITS or (n_units >= PROSE_SENTENCE_UNITS and PROSE_SENTENCE.search(l)
-                                        and (n_units >= PROSE_LONG_UNITS or PROSE_WORDS.search(l))):
-            return True
         return (i > 0 and link[i - 1]) or (i + 1 < n and link[i + 1])  # the caption of a link
+
+    def prose(l):
+        n_units = len(UNIT_RE.findall(l))
+        return n_units > MAX_LINE_UNITS or (n_units >= PROSE_SENTENCE_UNITS and PROSE_SENTENCE.search(l)
+                                            and (n_units >= PROSE_LONG_UNITS or PROSE_WORDS.search(l)))
+
+    def lyric(i, l, script):
+        """-> (section label or None, [lyric lines]) of a raw line that is not a header ([] = junk)."""
+        if CREDIT.search(l) or LINK.search(l):
+            return None, []
+        lab, rest = _inline_label(l, title)
+        rest = SINGER_ANY.sub("", rest).strip()
+        if not rest or (lab is None and _is_instruction(l)) or junk(i, rest):
+            return None, []
+        return lab, [p for p in _split_row(rest, script) if not prose(p)]
 
     if lang == "auto":
         counts, by_script = {}, {}
         for i, l in enumerate(raw_lines):
-            if l and not junk(i, l) and not _is_title(l, title):
-                lg = _line_lang(l)
-                if lg:
+            if not l or SECTION_RE.match(l) or BARE_SECTION.match(l):
+                continue
+            lg0 = _line_lang(_inline_label(l, title)[1])
+            for p in lyric(i, l, lg0)[1]:
+                lg = _line_lang(p)
+                if lg and not _is_title(p, title):
                     counts[lg] = counts.get(lg, 0) + 1
-                    by_script.setdefault(lg, []).append(l)
+                    by_script.setdefault(lg, []).append(p)
         script = "zh" if counts.get("zh", 0) >= 3 else max(counts, key=counts.get) if counts else "zh"
         lang = script if script in ("zh", "ja", "ko") else languages.detect("\n".join(by_script.get(script, [])))
     script = languages.script_of(lang)
@@ -176,10 +302,19 @@ def clean_lyrics(text: str, lang: str = "auto", title: str | None = None):
             m = BARE_SECTION.match(l)
             name = _section_name(m) if m else None
             if m is None:
-                if junk(i, l) or not _keep_line(l, lang, script):
+                lab, pieces = lyric(i, l, script)
+                pieces = [p for p in pieces if _keep_line(p, lang, script)]
+                if not pieces:
                     continue
-                cands.append({"line": re.sub(r"\s+", " ", l), "section": section, "stanza": stanza,
-                              "title": _is_title(l, title)})
+                if lab:  # "[Verse] 在乾旱…": the label starts its section
+                    if seen_in_stanza:
+                        stanza += 1
+                        seen_in_stanza = False
+                    section = lab
+                row = re.sub(r"\s+", " ", " ".join(pieces)) if len(pieces) > 1 else None
+                for p in pieces:
+                    cands.append({"line": re.sub(r"\s+", " ", p), "section": section, "stanza": stanza,
+                                  "title": _is_title(p, title), "row": row})
                 seen_in_stanza = True
                 continue
         if seen_in_stanza:
@@ -197,6 +332,8 @@ def clean_lyrics(text: str, lang: str = "auto", title: str | None = None):
             continue
         seen_lyric = True
         out.append({"line": c["line"], "section": c["section"], "stanza": c["stanza"]})
+        if c["row"]:
+            out[-1]["row"] = c["row"]  # split from this row (resplit_rows may split it again)
     renum = {k: i for i, k in enumerate(dict.fromkeys(o["stanza"] for o in out))}
     for o in out:
         o["stanza"] = renum[o["stanza"]]
@@ -466,10 +603,22 @@ def _transitions(lines):
     return tr
 
 
-def _line_matches(units, a_units, a_times):
+def _sung_clock(a_times, vocal_spans):
+    """Seconds of singing (vocal_spans) before each stream unit's time; without spans, the time itself."""
+    t = np.asarray(a_times, float)
+    if vocal_spans is None:
+        return t
+    sp = np.array(sorted((float(a), float(b)) for a, b in vocal_spans), float).reshape(-1, 2)
+    return np.clip(t[:, None] - sp[:, 0][None, :], 0.0, (sp[:, 1] - sp[:, 0])[None, :]).sum(axis=1)
+
+
+def _line_matches(units, a_units, a_times, vocal_spans=None):
     """Per text line: (score of the best match of the whole line ending just before stream unit e, for e in
-    0..M (-inf where none is allowed), its first stream unit)."""
+    0..M (-inf where none is allowed), its first stream unit). A match may span MAX_SECONDS_PER_UNIT per unit
+    (+ 3 s) of SINGING (vocal_spans): an interlude inside a slow line does not count, a verse Whisper missed
+    between two glued passages does."""
     M = len(a_units)
+    clock = _sung_clock(a_times, vocal_spans) if a_times is not None else None
     sim_cache, by_key, out = {}, {}, []
     for u in units:
         key = tuple(u)
@@ -481,8 +630,8 @@ def _line_matches(units, a_units, a_times):
                 need = len(u) if len(u) < SHORT_LINE else max(1, math.ceil(MIN_MATCH * len(u)))
                 ok = m >= need
                 ok[0] = False
-                if a_times is not None:
-                    t = np.asarray(a_times, float)
+                if clock is not None:
+                    t = clock
                     e = np.arange(1, M + 1)
                     span = np.zeros(M + 1)
                     span[1:] = t[e - 1] - t[np.minimum(s[1:], M - 1)]
@@ -492,12 +641,12 @@ def _line_matches(units, a_units, a_times):
     return out
 
 
-def _best_path(lines, units, a_units, a_times):
+def _best_path(lines, units, a_units, a_times, vocal_spans=None):
     """The best path (see above) -> [(line, first stream unit, end stream unit)], first = None when inserted."""
     L, M = len(lines), len(a_units)
     n = np.array([len(u) for u in units], float)
     tr = _transitions(lines)
-    matches = _line_matches(units, a_units, a_times)
+    matches = _line_matches(units, a_units, a_times, vocal_spans)
     G = np.full((M + 1, L + 1), -np.inf)       # best score with stream units [0, e) explained, last line j - 1
     kind = np.zeros((M + 1, L + 1), np.int8)   # 0 start, 1 garbage (from e - 1), 2 matched line
     from_s = np.zeros((M + 1, L + 1), int)     # matched: its first stream unit
@@ -596,7 +745,7 @@ def arrange_lines(lines, asr_units, lang, log=print, asr_times=None, vocal_spans
     "asr": (a_start, a_end) | None}] in the order they are sung (repeats included), dropped = text
     indices never sung."""
     units = [_units(l["line"], lang) for l in lines]
-    path = _best_path(lines, units, asr_units, asr_times) if asr_units else []
+    path = _best_path(lines, units, asr_units, asr_times, vocal_spans) if asr_units else []
     if not any(s is not None for _, s, _ in path):
         return [], list(range(len(lines)))  # nothing heard: no structure to insert into
     path = _room(path, units, asr_times, vocal_spans)
@@ -726,6 +875,47 @@ def _anchors(line_units, a_units, a_times, span, a_ends):
     return out[::-1]
 
 
+def resplit_rows(lines, lang, a_units, a_times, a_ends):
+    """Lines split from one row (clean_lyrics: "row") are split again where the recording shows the singer's
+    pauses: the row's best match in the transcript gives each chunk boundary's pause (start of the next
+    chunk's first unit minus start of the chunk's last unit, over the row's median gap between two units)."""
+    if not a_units or not any(l.get("row") for l in lines):
+        return lines
+    out, i, cache = [], 0, {}
+    while i < len(lines):
+        row = lines[i].get("row")
+        j = i + 1
+        while row and j < len(lines) and lines[j].get("row") == row and lines[j]["stanza"] == lines[i]["stanza"]:
+            j += 1
+        if not row:
+            out.append(lines[i])
+            i = j
+            continue
+        script = languages.script_of(lang)
+        chunks = _row_chunks(row, script)
+        pieces = None
+        if chunks:
+            units = _units(row, lang)
+            H, S, M = _semi_global(units, a_units, cache)
+            e = int(np.argmax(H))
+            if M[e] >= 0.5 * len(units):
+                t = {ui: a for ui, a, _ in _anchors(units, a_units, a_times, (int(S[e]), e), a_ends)}
+                gaps = [t[u + 1] - t[u] for u in range(len(units) - 1) if u in t and u + 1 in t]
+                usual = float(np.median(gaps)) if gaps else 0.0
+                last, pauses = -1, []
+                for _, _, k in chunks:
+                    last += k
+                    pauses.append((t[last + 1] - t[last]) / usual
+                                  if usual > 0 and last in t and last + 1 in t else None)
+                pieces = _split_chunks(row, chunks, pauses[:-1])
+        if pieces is None:
+            out.extend(lines[i:j])
+        else:
+            out.extend(dict(lines[i], line=p) for p in pieces)
+        i = j
+    return out
+
+
 def arrange_lyrics(raw_text: str, asr_segments, lang: str = "auto", title: str | None = None, log=print,
                    singing=None):
     """Raw text + Whisper segments -> (lang, sung lines with sections and time spans, dropped text lines).
@@ -743,6 +933,7 @@ def arrange_lyrics(raw_text: str, asr_segments, lang: str = "auto", title: str |
     if len(clean) < len(asr_segments):
         log(f"  ASR: {len(asr_segments) - len(clean)} of {len(asr_segments)} segments dropped as hallucination / smear")
     units, times, ends = asr_unit_stream(clean, lang, ends=True)
+    lines = resplit_rows(lines, lang, units, times, ends)
     spans = ([(float(a), float(b)) for a, b in singing] if singing is not None
              else [(float(sg["start"]), float(sg["end"])) for sg in asr_segments])
     sung, dropped = arrange_lines(lines, units, lang, log=log, asr_times=times, vocal_spans=spans)
