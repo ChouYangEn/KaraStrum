@@ -90,7 +90,7 @@ pip install torch==2.8.0 torchaudio==2.8.0 torchvision==0.23.0 --index-url https
 pip install -r requirements.txt
 ```
 
-主要依賴：WhisperX（ASR + 對齊）、Demucs（人聲分離）、beat_this（節拍）、librosa 等。完整清單與選用 backend（madmom、Chordino）見 [docs/architecture.md](docs/architecture.md#依賴一覽)。
+主要依賴：faster-whisper（ASR）、WhisperX（載入對齊模型）、選用的 Qwen3-ASR（中文歌詞第二份逐字稿）、Demucs（人聲分離）、beat_this（節拍）、librosa 等。完整清單與選用 backend（madmom、Chordino）見 [docs/architecture.md](docs/architecture.md#依賴一覽)。
 
 第一次執行會自動下載約 4.5 GB 模型，之後可離線（見 [模型下載](docs/architecture.md#模型下載第一次執行自動下載)）。
 
@@ -244,6 +244,7 @@ exact 會因為 Cm7 / E♭、B♭ / B♭sus4 這類「差一個音」的寫法�
 | [docs/licensing.md](docs/licensing.md) | 授權說明：哪些用途可以、商業授權、貢獻者條款、第三方套件 |
 | [docs/handoff.md](docs/handoff.md) | 開發交接單：目前狀態、未完成項目、下次從哪裡接 |
 | [docs/artifact/](docs/artifact/) | 專案介紹圖文頁（[線上版](https://claude.ai/artifact/R5TY8k23ncFiBEAvcqsKmy)的快照）：功能、流程圖、使用步驟、匯出格式 |
+| [docs/reports/2026-12-quality-regression.md](docs/reports/2026-12-quality-regression.md) | 0.3.0 品質退步的調查與 0.4.0 的修正：測試資料與評分方法、為什麼退步、各項實驗與數據、最難用的歌詞貼法、模型比較（Whisper、Qwen3-ASR） |
 | [docs/plans/](docs/plans/)、[docs/research/](docs/research/) | 各功能的規劃書與調查報告（決策脈絡） |
 
 變更紀錄見 [CHANGELOG.md](CHANGELOG.md)。
