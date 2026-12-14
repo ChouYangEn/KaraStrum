@@ -204,7 +204,11 @@ def arrange_lyrics_file(lyrics_path: Path, text: str, vocals: Path, work: Path, 
     arranged = build_lyrics_txt(sung)
     windows = [s.get("window") for s in sung]
     anchors = [s.get("anchors") for s in sung]
-    if arranged.strip() != text.strip():
+
+    def lyric_lines(t):  # the lines as they are aligned: blank lines and spacing are only layout
+        return [" ".join(l.split()) for l in t.splitlines() if l.strip()]
+
+    if lyric_lines(arranged) != lyric_lines(text):
         raw_path = lyrics_path.with_name(lyrics_path.stem + ".raw" + lyrics_path.suffix)
         # keep the text the user gave; an arranged text run again (--arrange on) must not replace it
         if not raw_path.exists() or (needs_arrangement(text, title)
