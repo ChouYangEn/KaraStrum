@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="artifact-url"  content="https://claude.ai/artifact/R5TY8k23ncFiBEAvcqsKmy">
-<meta name="artifact-rev"  content="2026-12-11.3">
+<meta name="artifact-rev"  content="2026-12-15.1">
 <meta name="artifact-lock" content="">
 <!-- artifact-lock format when taken:  session=<session-id>; since=<ISO time>; note=<what is being changed> -->
 <title>KaraStrum 專案介紹</title>
@@ -389,6 +389,7 @@ footer { border-top: 1px solid var(--line); padding-block: 26px 44px; display: f
     <div class="cta">
       <a class="btn primary" href="https://github.com/ChouYangEn/KaraStrum#%E4%BD%BF%E7%94%A8" target="_blank" rel="noopener noreferrer">完整使用說明<svg class="ext" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5"/></svg><span class="sr">（另開新分頁）</span></a>
       <a class="btn" href="https://github.com/ChouYangEn/KaraStrum" target="_blank" rel="noopener noreferrer"><svg class="gh" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>GitHub<span class="sr">（另開新分頁）</span></a>
+      <a class="btn" href="https://github.com/ChouYangEn/KaraStrum/releases/latest" target="_blank" rel="noopener noreferrer"><svg class="down" viewBox="0 0 20 24" aria-hidden="true"><path d="M10 3v17M4 14l6 6 6-6"/></svg>下載最新版（Windows）<span class="sr">（另開新分頁）</span></a>
       <a class="btn" href="#install"><svg class="down" viewBox="0 0 20 24" aria-hidden="true"><path d="M10 3v17M4 14l6 6 6-6"/></svg>怎麼裝</a>
     </div>
     <p class="jump">
@@ -522,7 +523,7 @@ footer { border-top: 1px solid var(--line); padding-block: 26px 44px; display: f
   <div class="head">
     <p class="eyebrow">怎麼裝</p>
     <h2>從下載到打開首頁，五步。</h2>
-    <p class="sub">需要 Python 3.10–3.13。不需要另外裝 ffmpeg，也不需要 C 編譯器。指令是 Windows 的寫法，macOS／Linux 不一樣的地方寫在步驟裡。</p>
+    <p class="sub">Windows 10／11 可以直接下載<a href="https://github.com/ChouYangEn/KaraStrum/releases/latest" target="_blank" rel="noopener noreferrer">最新版安裝檔</a>，雙擊安裝，再到設定頁下載分析元件。下面是原始碼版的裝法：需要 Python 3.10–3.13。不需要另外裝 ffmpeg，也不需要 C 編譯器。指令是 Windows 的寫法，macOS／Linux 不一樣的地方寫在步驟裡。</p>
   </div>
   <ol class="setup">
     <li>
@@ -604,7 +605,7 @@ footer { border-top: 1px solid var(--line); padding-block: 26px 44px; display: f
   <div class="head">
     <p class="eyebrow">目前狀態</p>
     <h2>早期版本 0.x（實驗版）。</h2>
-    <p class="sub">現在是 0.3.0。下面分開寫實際做過的、還沒做的，以及有問題時去哪裡回報。</p>
+    <p class="sub">現在是 0.4.0。下面分開寫實際做過的、還沒做的，以及有問題時去哪裡回報。</p>
   </div>
   <div class="scope status">
     <div class="yes">
@@ -612,7 +613,8 @@ footer { border-top: 1px solid var(--line); padding-block: 26px 44px; display: f
       <ul>
         <li><b>作者試用</b>：自己試用過基本流程（貼連結與歌詞、分析、開播放器）可以使用。試用的真實歌曲都是中文，英文只用合成測試歌測過。</li>
         <li><b>瀏覽器自動測試</b>：播放器、歌譜放映、首頁、設定、安全性、匯出頁（Selenium＋Edge）有跑並通過。</li>
-        <li><b>交換格式與安裝檔</b>：匯出的 <code>.mst</code> 與網頁匯出的內容在曲庫歌曲上逐位元組相同；0.3.0 Windows 安裝檔已放上 <a href="https://github.com/ChouYangEn/KaraStrum/releases" target="_blank" rel="noopener noreferrer">Releases</a>，下載後的 SHA-256 與附檔相符。</li>
+        <li><b>交換格式與安裝檔</b>：匯出的 <code>.mst</code> 與網頁匯出的內容在曲庫歌曲上逐位元組相同；0.4.0 Windows 安裝檔已放上 <a href="https://github.com/ChouYangEn/KaraStrum/releases/latest" target="_blank" rel="noopener noreferrer">Releases（最新版）</a>，下載後的 SHA-256 與附檔相符。</li>
+        <li><b>實測準確度</b>：歌詞與和弦在 29 首中文敬拜歌上實測（歌詞人工標註 15 首，直接貼 YouTube 說明欄）：放對的行 98.9%、找到的行 97.8%，和弦對原譜 F1 0.578。測試方法與數據見<a href="https://github.com/ChouYangEn/KaraStrum/blob/main/docs/reports/2026-12-quality-regression.md" target="_blank" rel="noopener noreferrer">品質報告</a>。</li>
       </ul>
     </div>
     <div class="todo">
@@ -646,7 +648,7 @@ footer { border-top: 1px solid var(--line); padding-block: 26px 44px; display: f
     <div class="feat">
       <div class="icon"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div>
       <h3>不需要 AI 帳號</h3>
-      <p>不呼叫雲端 AI，不用 API key，不用登入 Claude 或任何帳號。用的是在你電腦上跑的模型：Demucs、beat_this、Whisper、wav2vec2。</p>
+      <p>不呼叫雲端 AI，不用 API key，不用登入 Claude 或任何帳號。用的是在你電腦上跑的模型：Demucs、beat_this、Whisper、wav2vec2（中文歌可選用 Qwen3-ASR 做第二份逐字稿）。</p>
     </div>
     <div class="feat">
       <div class="icon"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14"/></svg></div>
@@ -793,6 +795,7 @@ footer { border-top: 1px solid var(--line); padding-block: 26px 44px; display: f
   <div class="cta">
     <a class="btn primary" href="https://github.com/ChouYangEn/KaraStrum#%E4%BD%BF%E7%94%A8" target="_blank" rel="noopener noreferrer">完整使用說明<svg class="ext" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5"/></svg><span class="sr">（另開新分頁）</span></a>
     <a class="btn" href="https://github.com/ChouYangEn/KaraStrum" target="_blank" rel="noopener noreferrer"><svg class="gh" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>GitHub<span class="sr">（另開新分頁）</span></a>
+    <a class="btn" href="https://github.com/ChouYangEn/KaraStrum/releases/latest" target="_blank" rel="noopener noreferrer">下載最新版（Windows）<span class="sr">（另開新分頁）</span></a>
     <a class="btn" href="#install">怎麼裝</a>
   </div>
 </section>
