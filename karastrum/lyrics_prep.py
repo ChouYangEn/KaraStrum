@@ -19,6 +19,7 @@ import hashlib
 import json
 import math
 import re
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -48,7 +49,13 @@ LINK = re.compile(r"https?://|www\.")
 EMOJI_LEAD = re.compile("^[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u2300-\u23FF]")  # "❤️奉獻…", "🎧 專輯"
 PROSE_END = re.compile(r"[，、,]$")  # "歡迎追蹤，" - a sentence that goes on in the next line
 PROSE_SENTENCE = re.compile(r"[，,].*[。！!？?]|[。！!？?].*[，,]")  # comma AND full stop: a sentence, not a lyric
-PROSE_SENTENCE_UNITS = 10  # ... when it is this long (a short "哈利路亞，讚美主！" is a lyric)
+PROSE_SENTENCE_UNITS = 10  # ... when it is this long (a short "哈利路亞，讚美主！" is a lyric) AND either is
+PROSE_LONG_UNITS = 20      # ... this long or speaks like a description (PROSE_WORDS): lyric lines punctuated as
+# sentences ("惟有祢是我心所愛，我渴慕來敬拜祢。", two sung lines in one) are common in descriptions; a line
+# that is never sung is dropped by the arrangement anyway (it is not heard)
+PROSE_WORDS = re.compile(r"歡迎|欢迎|訂閱|订阅|點讚|点赞|按讚|頻道|频道|轉發|转发|分享|留言|追蹤|追踪|收聽|收听|"
+                         r"購買|购买|下載|下载|專輯|专辑|官網|官网|網站|网站|事工|代禱|代祷|小鈴鐺|贊助|赞助|支持我們|"
+                         r"支持我们|請|请|您")
 MAX_HEADER_LEN = 12  # a [bracketed] line longer than this (and not a section word) is a title, not a header
 
 
@@ -136,7 +143,8 @@ def clean_lyrics(text: str, lang: str = "auto", title: str | None = None):
                 or DATE_LIKE.search(l) or EMOJI_LEAD.match(l) or PROSE_END.search(l)):
             return True
         n_units = len(UNIT_RE.findall(l))
-        if n_units > MAX_LINE_UNITS or (n_units >= PROSE_SENTENCE_UNITS and PROSE_SENTENCE.search(l)):
+        if n_units > MAX_LINE_UNITS or (n_units >= PROSE_SENTENCE_UNITS and PROSE_SENTENCE.search(l)
+                                        and (n_units >= PROSE_LONG_UNITS or PROSE_WORDS.search(l))):
             return True
         return (i > 0 and link[i - 1]) or (i + 1 < n and link[i + 1])  # the caption of a link
 
@@ -274,13 +282,22 @@ WORD_GAP_MAX = 2.0  # seconds of silence between two words of one ASR segment th
 HALLUCINATION = re.compile(
     r"优优独播剧场|優優獨播劇場|YoYo\s*Television|字幕|请不吝点赞|請不吝點贊|订阅|訂閱|谢谢观看|謝謝觀看|明镜|明鏡|点点栏目|點點欄目|"
     r"thank you for watching|thanks for watching|subtitles? by|subtitled by|amara\.org|transcri(?:bed|ption) by|"
-    r"www\.|https?://|copyright|all rights reserved", re.I)
+    r"www\.|https?://|copyright|all rights reserved|请勿模仿|請勿模仿|"
+    # credits Whisper writes over silence / instrumental parts ("詞曲 李宗盛", "作曲 …")
+    r"^\s*(?:詞曲|词曲|作詞|作词|作曲|編曲|编曲|監製|监制)\s*[:：]?", re.I)
 # Whisper's own silence rule: no-speech probability high AND the text improbable (both, as in Whisper: the
 # no-speech score is per 30 s window and on separated singing it is 0.8-0.98 nearly everywhere, so alone it
-# would throw away whole songs); a compression ratio this high is a repetition loop
+# would throw away whole songs); a segment whose OWN text compresses this well is a repetition loop. Not
+# Whisper's compression_ratio: it is per 30 s window, and a window of a tag sung four times ("你爱不失败 永不放弃
+# 永远不会离开" x4) scores > 2.4 - on 29 songs that rule dropped 108 sung units and 28 others.
 NO_SPEECH_MAX = 0.6
 AVG_LOGPROB_MIN = -1.0
 COMPRESSION_MAX = 2.4
+
+
+def _compression(text: str) -> float:
+    b = text.encode("utf-8")
+    return len(b) / max(1, len(zlib.compress(b)))
 SMEAR_SECONDS = 8.0        # a segment longer than this with fewer than SMEAR_UNITS_PER_S units/s is a smear
 SMEAR_UNITS_PER_S = 0.4
 HOTWORDS_MAX_CHARS = 200
@@ -310,7 +327,7 @@ def clean_segments(segments, lang):
         if HALLUCINATION.search(text):
             continue
         if ((sg.get("no_speech_prob", 0.0) > NO_SPEECH_MAX and sg.get("avg_logprob", 0.0) < AVG_LOGPROB_MIN)
-                or sg.get("compression_ratio", 0.0) > COMPRESSION_MAX):
+                or _compression(text) > COMPRESSION_MAX):
             continue
         n = len(_units(text, lang))
         if not n:
