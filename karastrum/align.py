@@ -339,16 +339,25 @@ def _token_spans(res, owner, n_tokens):
 
 
 # ------------------------------------------------------------------ ASR (rough positions)
+# Which parts of the vocal stem Whisper decodes: "all" = the whole stem; "energy" = only the clips where it sounds
+# (karastrum.vocal_activity). On 12 worship songs with a hand-made sung sequence, the pipeline found 94 % of the
+# sung lines with "all" and 87 % with "energy" (97 % / 95 % of the placed lines right); Silero VAD (before) 63 %.
+# What "all" hallucinates over silence (credits, subtitle lines) is dropped by lyrics_prep.clean_segments.
+ASR_REGIONS = "all"
+
+
 def run_asr(audio16k, lang, device, model_name="large-v3", prompt=None, hotwords=None, log=print):
     """Whisper transcription of the vocals -> [{"start", "end", "text", "words": [{"word","start","end"}],
     "no_speech_prob", "avg_logprob", "compression_ratio"}] (the three scores feed lyrics_prep.clean_segments,
     which drops hallucinated segments). hotwords: the lyric lines (faster-whisper puts them in every window's
     prompt, so garbled passages are transcribed with the song's own words more often).
 
-    faster-whisper directly, with its built-in Silero VAD (bundled ONNX weights: nothing is fetched from the
-    network once the Whisper weights are cached). WhisperX's own ASR path was used before; its VAD step
-    downloads the Silero repository from GitHub on every run and, when that stalls, the alignment silently
-    went on without any ASR windows. Falls back to whisperx when faster-whisper is missing."""
+    faster-whisper directly. Which parts of the vocal stem Whisper decodes: ASR_REGIONS "energy" = the clips of
+    karastrum.vocal_activity (where the separated vocal stem carries sound), "all" = the whole stem. The
+    built-in Silero VAD (vad_filter) is not used: trained on speech, it dropped most of some songs' singing
+    (see vocal_activity). WhisperX's own ASR path was used before 0.3; its VAD step downloads the Silero
+    repository from GitHub on every run and, when that stalls, the alignment silently went on without any ASR
+    windows. Falls back to whisperx when faster-whisper is missing."""
     try:
         from faster_whisper import WhisperModel
     except ImportError:
@@ -368,9 +377,16 @@ def run_asr(audio16k, lang, device, model_name="large-v3", prompt=None, hotwords
         asr = load()
     try:
         kw = {"hotwords": hotwords} if hotwords else {}
+        if ASR_REGIONS == "energy":
+            from .vocal_activity import asr_clips, singing_spans
+
+            clips = asr_clips(singing_spans(audio16k))
+            log(f"  ASR: {len(clips)} clips of singing, {sum(b - a for a, b in clips):.0f} s")
+            if not clips:
+                return []
+            kw["clip_timestamps"] = [x for c in clips for x in c]
         segs_iter, _ = asr.transcribe(
-            np.ascontiguousarray(audio16k, dtype=np.float32), language=lang, beam_size=5,
-            vad_filter=True, vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 300},
+            np.ascontiguousarray(audio16k, dtype=np.float32), language=lang, beam_size=5, vad_filter=False,
             condition_on_previous_text=False,  # a sung repeat must not be "corrected" into the previous text
             initial_prompt=prompt, word_timestamps=True, **kw)
         segs = []

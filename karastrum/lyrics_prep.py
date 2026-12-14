@@ -790,8 +790,9 @@ def prepare_lyrics(audio_path, raw_text: str, work_dir, device: str = "auto", la
     return build_lyrics_txt(sung)
 
 
-ASR_CACHE_VERSION = 3  # 2: faster-whisper segments with word times; 3: + no_speech_prob / avg_logprob /
-#                           compression_ratio per segment, hotwords (hash in the cache)
+ASR_CACHE_VERSION = 4  # 2: faster-whisper segments with word times; 3: + no_speech_prob / avg_logprob /
+#                           compression_ratio per segment, hotwords (hash in the cache); 4: no Silero VAD
+#                           (align.ASR_REGIONS) - the transcripts of 3 missed much of the singing
 
 
 def cached_asr(vocals_path, work_dir, lang, device, asr_model="large-v3", hotwords=None, log=print):
