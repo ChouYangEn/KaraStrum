@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from karastrum.align import CJK_RE, norm_unit, unit_similarity  # noqa: E402
-from karastrum.lyrics_prep import (_units, arrange_lines, arrange_lyrics, arrangement_report,  # noqa: E402
+from karastrum.lyrics_prep import (_retime, _units, arrange_lines, arrange_lyrics, arrangement_report,  # noqa: E402
                                    asr_unit_stream, build_lyrics_txt, clean_lyrics, extract_language,
                                    label_sections, name_sections)
 
@@ -877,6 +877,41 @@ check("row: without the recording a 30-unit row splits by length (three lines of
 check("row: with the recording it splits where the singer pauses (two lines of 15)",
       [x["line"] for x in rsung] == ["天父的慈愛 永遠不改變 祢的信實啊", "每天都新鮮 我要來歌頌 直到永永遠"],
       repr([x["line"] for x in rsung]))
+
+# two transcripts (Whisper, Qwen3-ASR): the lyrics are arranged with the one they explain best
+good = [{"start": 5.0 + 4 * n, "end": 8.0 + 4 * n, "text": L[i]["line"]} for n, i in enumerate(stanza_order(L, [0, 1, 2]))]
+bad = [dict(g, text="請不吝點讚訂閱轉發打賞支持明鏡與點點欄目" if n % 2 else g["text"]) for n, g in enumerate(good)]
+logged = []
+_, s2, _ = arrange_lyrics(RAW, bad, "zh", log=logged.append, alt_segments=good)
+check("two transcripts: the one the lyrics explain best is used (every line found)",
+      [x["src"] for x in s2] == stanza_order(L, [0, 1, 2]) and all(x["time"] for x in s2), repr([x["src"] for x in s2]))
+check("two transcripts: the choice is logged", any("transcript used: Qwen3-ASR" in m for m in logged), repr(logged[:3]))
+logged = []
+_, s3, _ = arrange_lyrics(RAW, good, "zh", log=logged.append, alt_segments=bad)
+check("two transcripts: Whisper kept when it is the better one",
+      any("transcript used: Whisper" in m for m in logged) and [x["src"] for x in s3] == stanza_order(L, [0, 1, 2]),
+      repr(logged[:3]))
+
+# re-timing: lines both transcripts heard take Whisper's times; a line only the second one heard keeps its time
+# when it fits between its re-timed neighbours, else it is placed between them
+def occ(line, t):
+    return {"line": line, "time": t, "window": t, "anchors": [(0, t[0], t[0] + 0.3)] if t else None}
+
+
+q = [occ("住在祢裡面", (120.0, 124.0)), occ("如同枝子", (125.0, 128.0)), occ("住在祢裡面", (131.0, 134.0)),
+     occ("領受生命", (136.0, 139.0)), occ("只有我聽到", (200.0, 203.0))]
+w = [occ("住在祢裡面", (115.0, 119.0)), occ("如同枝子", (122.0, 125.0)), occ("住在祢裡面", (129.0, 132.0)),
+     occ("領受生命", (135.0, 138.0)), occ("尾聲", (150.0, 152.0))]
+k = _retime(q, w)
+check("retime: lines heard by both take Whisper's times (a repeated line on the neighbouring repeat is fixed)",
+      k == 4 and [x["time"][0] for x in q[:4]] == [115.0, 122.0, 129.0, 135.0] and q[0]["anchors"][0][1] == 115.0,
+      repr([x["time"] for x in q]))
+check("retime: a line only the second transcript heard keeps its time when it fits", q[4]["time"] == (200.0, 203.0))
+q = [occ("住在祢裡面", (120.0, 124.0)), occ("只有我聽到", (126.0, 127.0)), occ("如同枝子", (125.0, 128.0))]
+w = [occ("住在祢裡面", (115.0, 119.0)), occ("如同枝子", (122.0, 125.0))]
+_retime(q, w)
+check("retime: ... and is placed between its neighbours when it does not",
+      q[1]["time"] is None and q[1]["window"] is None and q[1]["anchors"] is None, repr(q[1]))
 
 print()
 print("ALL PASS" if not fails else f"{len(fails)} FAIL: " + ", ".join(fails))

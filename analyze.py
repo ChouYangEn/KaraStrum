@@ -188,8 +188,8 @@ def arrange_lyrics_file(lyrics_path: Path, text: str, vocals: Path, work: Path, 
     with [Section] headers (karastrum.lyrics_prep). The arranged text replaces lyrics_path (the text as given
     is kept as <stem>.raw.txt) so the workspace shows what was aligned. Returns (arranged text, per-line
     (start, end) windows or None for lines placed between their neighbours, per-line Whisper anchors)."""
-    from karastrum.lyrics_prep import (arrange_lyrics, asr_hotwords, build_lyrics_txt, cached_asr, clean_lyrics,
-                                       needs_arrangement)
+    from karastrum.lyrics_prep import (arrange_lyrics, asr_hotwords, build_lyrics_txt, cached_asr, cached_second_asr,
+                                       clean_lyrics, needs_arrangement)
 
     _, cleaned = clean_lyrics(text, lang, title)
     log(f"  arranging: {len(cleaned)} lyric lines ({lang}) after cleaning")
@@ -199,7 +199,8 @@ def arrange_lyrics_file(lyrics_path: Path, text: str, vocals: Path, work: Path, 
     from karastrum.vocal_activity import singing_spans
 
     singing = singing_spans(load_audio(vocals, sr=16000)[0])
-    _, sung, _ = arrange_lyrics(text, segs, lang, title, log=log, singing=singing)
+    alt = None if args.second_asr == "off" else cached_second_asr(vocals, work, lang, device, log=log)
+    _, sung, _ = arrange_lyrics(text, segs, lang, title, log=log, singing=singing, alt_segments=alt)
     arranged = build_lyrics_txt(sung)
     windows = [s.get("window") for s in sung]
     anchors = [s.get("anchors") for s in sung]
@@ -382,6 +383,10 @@ def main(argv=None):
                          "(zh en ja ko es fr de it pt nl ru pl ...); languages without a permissively licensed "
                          "alignment model are refused")
     ap.add_argument("--asr-model", default="large-v3", help="Whisper model for rough positioning")
+    ap.add_argument("--second-asr", choices=["auto", "off"], default="auto",
+                    help="auto: also transcribe Chinese vocals with Qwen3-ASR when its models are downloaded "
+                         "(tools/fetch_models.py --qwen) and the GPU has >= 7.5 GB, and arrange the lyrics with "
+                         "the transcript they explain best (karastrum/qwen_asr_backend.py)")
     ap.add_argument("--no-asr", action="store_true", help="skip ASR; pure global forced alignment (no arrangement)")
     ap.add_argument("--arrange", default="auto", choices=["auto", "on", "off"],
                     help="order the lyric lines as sung (ASR: the text order where the recording agrees, repeats "

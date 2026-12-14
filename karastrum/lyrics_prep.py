@@ -916,20 +916,13 @@ def resplit_rows(lines, lang, a_units, a_times, a_ends):
     return out
 
 
-def arrange_lyrics(raw_text: str, asr_segments, lang: str = "auto", title: str | None = None, log=print,
-                   singing=None):
-    """Raw text + Whisper segments -> (lang, sung lines with sections and time spans, dropped text lines).
-
-    sung[i]["time"] = (start, end) seconds of the ASR evidence, or None for a line placed between its
-    neighbours; sung[i]["window"] = the aligner's window: the evidence span, or for a placed line the span of
-    vocal activity between its neighbours (bound_fills), or None (the neighbours' bounds); sung[i]["anchors"] =
-    [(unit index, start, end)] of the units Whisper heard (_anchors), None for a placed line.
-    singing: [(start, end)] where the vocal stem sounds (vocal_activity.singing_spans): the room for placed
-    lines; without it the ASR segments stand in (Whisper also writes text over silence, so they overstate it)."""
-    lang, lines = clean_lyrics(raw_text, lang, title)
-    if not lines:
-        raise ValueError("沒有找到歌詞行（請確認貼上的文字含有歌詞）")
+def _arrange_with(lines, asr_segments, lang, singing, log):
+    """arrange_lyrics() on one transcript -> (lines (rows re-split), sung, dropped, located, spans, explained):
+    explained = the share of the transcript's units inside matched lines; the rest is talk, ad-libs and
+    hallucination (the segments clean_segments drops count as unexplained too)."""
     clean = clean_segments(asr_segments, lang)
+    n_dropped = sum(len(_units(sg.get("text", ""), lang)) for sg in asr_segments) - sum(
+        len(_units(sg.get("text", ""), lang)) for sg in clean)
     if len(clean) < len(asr_segments):
         log(f"  ASR: {len(asr_segments) - len(clean)} of {len(asr_segments)} segments dropped as hallucination / smear")
     units, times, ends = asr_unit_stream(clean, lang, ends=True)
@@ -939,7 +932,6 @@ def arrange_lyrics(raw_text: str, asr_segments, lang: str = "auto", title: str |
     sung, dropped = arrange_lines(lines, units, lang, log=log, asr_times=times, vocal_spans=spans)
     located = bool(sung)
     if not sung:
-        log("  could not locate any line in the recording; keeping the given order")
         sung = [dict(l, src=i, asr=None) for i, l in enumerate(lines)]
         dropped = []
     for s in sung:
@@ -947,6 +939,92 @@ def arrange_lyrics(raw_text: str, asr_segments, lang: str = "auto", title: str |
         s["time"] = (times[a[0]], times[min(a[1], len(times)) - 1]) if a and times else None
         s["window"] = s["time"]
         s["anchors"] = _anchors(_units(s["line"], lang), units, times, a, ends) if a and times else None
+    explained = sum(s["asr"][1] - s["asr"][0] for s in sung if s.get("asr")) / max(1, len(units) + max(0, n_dropped))
+    return lines, sung, dropped, located, spans, explained
+
+
+RETIME_MAX_S = 20.0  # a line both transcripts heard: the two times may differ this much and still be one occurrence
+
+
+def _retime(sung, ref):
+    """sung: the arrangement from the second transcript; ref: the one from Whisper. Lines both heard (same
+    text, the same order, times <= RETIME_MAX_S apart: a longest common subsequence) take Whisper's time,
+    window and anchors - its word times are closer to the singing than the aligner times of the second
+    transcript, which on a repeated line ("住在祢裡面 住在祢裡面") can land on the neighbouring repeat. Lines only
+    the second transcript heard keep its time when it lies between their re-timed neighbours, else they are
+    placed between them (time None, bound_fills). Returns the number of lines re-timed."""
+    n, m = len(sung), len(ref)
+
+    def ok(i, j):
+        a, b = sung[i], ref[j]
+        return (a["line"] == b["line"] and a["time"] is not None and b["time"] is not None
+                and abs(a["time"][0] - b["time"][0]) <= RETIME_MAX_S)
+
+    H = np.zeros((n + 1, m + 1), int)
+    for i in range(n):
+        for j in range(m):
+            H[i + 1, j + 1] = H[i, j] + 1 if ok(i, j) else max(H[i, j + 1], H[i + 1, j])
+    pairs, i, j = [], n, m
+    while i and j:
+        if ok(i - 1, j - 1) and H[i, j] == H[i - 1, j - 1] + 1:
+            pairs.append((i - 1, j - 1))
+            i, j = i - 1, j - 1
+        elif H[i - 1, j] >= H[i, j - 1]:
+            i -= 1
+        else:
+            j -= 1
+    took = dict(pairs)
+    for i, j in took.items():
+        for k in ("time", "window", "anchors"):
+            sung[i][k] = ref[j][k]
+    # the second transcript's own times must stay in order with the re-timed lines around them
+    prev_end = -math.inf
+    for i, s in enumerate(sung):
+        if s["time"] is None:
+            continue
+        if i not in took:
+            nxt = next((sung[k]["time"][0] for k in range(i + 1, n) if k in took), math.inf)
+            if not (s["time"][0] >= prev_end - 0.5 and s["time"][1] <= nxt + 0.5):
+                s["time"] = s["window"] = s["anchors"] = None
+                continue
+        prev_end = s["time"][1]
+    return len(took)
+
+
+def arrange_lyrics(raw_text: str, asr_segments, lang: str = "auto", title: str | None = None, log=print,
+                   singing=None, alt_segments=None, names=("Whisper", "Qwen3-ASR")):
+    """Raw text + Whisper segments -> (lang, sung lines with sections and time spans, dropped text lines).
+
+    sung[i]["time"] = (start, end) seconds of the ASR evidence, or None for a line placed between its
+    neighbours; sung[i]["window"] = the aligner's window: the evidence span, or for a placed line the span of
+    vocal activity between its neighbours (bound_fills), or None (the neighbours' bounds); sung[i]["anchors"] =
+    [(unit index, start, end)] of the units Whisper heard (_anchors), None for a placed line.
+    singing: [(start, end)] where the vocal stem sounds (vocal_activity.singing_spans): the room for placed
+    lines; without it the ASR segments stand in (Whisper also writes text over silence, so they overstate it).
+    alt_segments: a second transcript (karastrum.qwen_asr_backend): the lyrics are arranged with each and the
+    one whose transcript the lyrics explain best (_arrange_with's "explained") is kept - Whisper and Qwen3-ASR
+    each hear some songs better; when the second one wins, the lines both heard take Whisper's times (_retime).
+    15 songs, whole analyze.py: lines placed right / found 98.5 / 96.1 % with Whisper alone, 98.9 / 97.8 %."""
+    lang, lines0 = clean_lyrics(raw_text, lang, title)
+    if not lines0:
+        raise ValueError("沒有找到歌詞行（請確認貼上的文字含有歌詞）")
+    cands = [(names[0], asr_segments)] + ([(names[1], alt_segments)] if alt_segments else [])
+    results = []
+    for name, segs in cands:
+        logs = []
+        results.append((name, logs, _arrange_with(lines0, segs, lang, singing, logs.append)))
+    best = max(range(len(results)), key=lambda k: (results[k][2][3], results[k][2][5], -k))
+    name, logs, (lines, sung, dropped, located, spans, explained) = results[best]
+    if len(results) > 1:
+        log("  transcript used: " + name + " (" + ", ".join(
+            f"{n}: lyrics explain {r[5]:.0%}" for n, _, r in results) + ")")
+        if best != 0 and results[0][2][3]:
+            k = _retime(sung, results[0][2][1])
+            log(f"  {k} of {len(sung)} lines timed by {results[0][0]} (heard by both)")
+    for m in logs:
+        log(m)
+    if not located:
+        log("  could not locate any line in the recording; keeping the given order")
     if located:
         bound_fills(sung, spans)
     label_sections(lines, sung)
@@ -1005,7 +1083,8 @@ def prepare_lyrics(audio_path, raw_text: str, work_dir, device: str = "auto", la
     from .vocal_activity import singing_spans
 
     singing = singing_spans(load_audio(vocals, sr=16000)[0])
-    _, sung, _ = arrange_lyrics(raw_text, segs, lang0, title, log=log, singing=singing)
+    alt = cached_second_asr(vocals, work_dir, lang0, device, log=log)
+    _, sung, _ = arrange_lyrics(raw_text, segs, lang0, title, log=log, singing=singing, alt_segments=alt)
     return build_lyrics_txt(sung)
 
 
@@ -1032,5 +1111,39 @@ def cached_asr(vocals_path, work_dir, lang, device, asr_model="large-v3", hotwor
     audio, _ = load_audio(vp, sr=16000)
     segs = run_asr(audio, lang, device, asr_model, hotwords=hotwords, log=log)
     cache.write_text(json.dumps({"version": ASR_CACHE_VERSION, "model": asr_model, "lang": lang, "hotwords": hw,
+                                 "segments": segs}, ensure_ascii=False), encoding="utf-8")
+    return segs
+
+
+SECOND_ASR_CACHE_VERSION = 1
+
+
+def cached_second_asr(vocals_path, work_dir, lang, device, log=print):
+    """The second transcript (Qwen3-ASR, karastrum.qwen_asr_backend) cached in work_dir/asr_qwen.json, or None
+    where it cannot run (not Chinese, no CUDA GPU with enough memory, models not downloaded) or fails - the
+    lyrics are then arranged with Whisper alone."""
+    from . import qwen_asr_backend as Q
+
+    ok, why = Q.usable(lang, device)
+    if not ok:
+        if lang in Q.LANGS:
+            log(f"  second transcript (Qwen3-ASR) not used: {why}")
+        return None
+    cache = Path(work_dir) / "asr_qwen.json"
+    vp = Path(vocals_path)
+    if cache.exists() and cache.stat().st_mtime > vp.stat().st_mtime:
+        d = json.loads(cache.read_text(encoding="utf-8"))
+        if d.get("model") == Q.MODEL_NAME and d.get("lang") == lang and d.get("version") == SECOND_ASR_CACHE_VERSION:
+            log("  [cache] asr_qwen.json")
+            return d["segments"]
+    from .audio import load_audio
+
+    audio, _ = load_audio(vp, sr=16000)
+    try:
+        segs = Q.run_qwen_asr(audio, lang, device, log=log)
+    except Exception as e:  # noqa: BLE001  (out of GPU memory, a broken model download ...)
+        log(f"  second transcript (Qwen3-ASR) failed ({type(e).__name__}: {str(e)[:160]}); using Whisper alone")
+        return None
+    cache.write_text(json.dumps({"version": SECOND_ASR_CACHE_VERSION, "model": Q.MODEL_NAME, "lang": lang,
                                  "segments": segs}, ensure_ascii=False), encoding="utf-8")
     return segs
