@@ -11,7 +11,7 @@
 | A1 人聲分離 | Demucs htdemucs（PyTorch 模型） | 本機 GPU / CPU |
 | A2 節拍 | beat_this（PyTorch 模型）；選用 madmom | 本機 |
 | A3 和弦 | 內建 `builtin`（純 numpy 訊號處理 + Viterbi，不是神經網路）；選用 Chordino / madmom / autochord；開刷法分析時讀 A5 的 htdemucs_6s 分軌（`--chord-source stems`）；每個和弦附信心 | 本機 |
-| A4 歌詞整理＋對齊 | faster-whisper（Whisper large-v3，整段人聲分軌，不用 Silero VAD）找句子位置、排演唱順序 + wav2vec2 CTC 對齊模型（經 WhisperX 載入） | 本機 |
+| A4 歌詞整理＋對齊 | faster-whisper（Whisper large-v3，整段人聲分軌，不用 Silero VAD）找句子位置、排演唱順序；中文歌在 8 GB 顯示卡上另以 Qwen3-ASR-1.7B 做第二份逐字稿（選用模型，`karastrum/qwen_asr_backend.py`），用歌詞解釋得較好的一份 + wav2vec2 CTC 對齊模型（經 WhisperX 載入） | 本機 |
 | 播放器／歌譜 | 純前端 JavaScript | 瀏覽器內，不上傳 |
 
 會連網的只有：
@@ -30,7 +30,9 @@ song.mp3 ─► A1 demucs htdemucs ─► vocals.wav ─────────
 no_vocals ─► A2 beat_this / madmom DBN(3,4) ─► beats+downbeats ─► 小節（只用偵測到的 downbeat）    ┐ 第二個行程，
 no_vocals ─► A3 和弦 backend ─► 和弦區段 ─► 每半小節取覆蓋最長 ─► 整小節相同則合併             ┘ 與 A4 同時跑
   （--chord-source stems：htdemucs_6s 的 guitar+piano+other ─► 高音 chroma、bass ─► 低音 chroma，見下）
-vocals ───► A4 ⓪ 歌詞整理（--arrange，預設 auto＝一律整理）：faster-whisper 整段人聲的逐字稿（逐字時間）→ 清掉標題／製作名單／翻譯／連結說明行
+vocals ───► A4 ⓪ 歌詞整理（--arrange，預設 auto＝一律整理）：faster-whisper 整段人聲的逐字稿（逐字時間）
+                 （中文且有 Qwen 模型與 ≥ 7.5 GB 顯示卡：另以 Qwen3-ASR 逐段辨識人聲片段＋Qwen3-ForcedAligner 逐字時間，
+                  兩份逐字稿各排一次，用歌詞解釋得較多的一份，--second-asr）→ 清掉標題／製作名單／翻譯／連結說明行
                  → 歌詞行當文法（照文字順序往下唱免費、回到段首便宜、其他跳法貴），一條最佳路徑解釋整份逐字稿（動態規劃）：
                    每行配上一段逐字稿（同音字感知），或沒聽清楚但結構上該唱時「插入」在前後句之間（要有人聲空間），
                    歌詞解釋不了的逐字稿（講話、即興、幻覺）當雜訊 → 演唱順序（重複段落照實列出）
@@ -170,8 +172,27 @@ vocals ───► A4 ⓪ 歌詞整理（--arrange，預設 auto＝一律整理
   WhisperX（0.2.0）把 VAD 片段併成 30 秒的區塊整塊解碼，所以沒這個問題；faster-whisper 的批次模式＋Silero 一樣會漏（量過）。
   整段解碼在靜音上會冒出「詞曲 李宗盛」「字幕…」這類幻覺，由 `clean_segments` 擋掉。`align.ASR_REGIONS = "energy"` 改成只解碼人聲分軌有聲音的片段
   （`karastrum/vocal_activity.py`：相對 97 百分位 −32 dB、絕對 −50 dBFS 以上，最多 28 秒一段）：找到的行 87%，整段 94%，所以預設整段。
-  原本經 WhisperX 的 ASR 路徑每次執行都要從 GitHub 下載 Silero VAD，連不上時卡五分鐘後失敗，而對齊會「沒有時間窗」地繼續做出一團糟的結果；
-  現在權重隨套件安裝，離線也能跑。逐字稿快取在 `<stem>_work/asr.json`（整理歌詞與分析共用；格式第 4 版，舊的逐字稿會重做一次）。
+  原本經 WhisperX 的 ASR 路徑每次執行都會連 GitHub：WhisperX 以 `torch.hub.load("snakers4/silero-vad")` 載入 Silero，沒指定分支時
+  torch.hub 即使模型已在快取裡也先連 `github.com/…/tree/main` 查預設分支（`torch/hub.py` 的 `_parse_repo_info`；斷線會很快改用快取，
+  proxy 設錯或連線不回應時 `urlopen` 沒有逾時，就卡好幾分鐘），失敗後對齊會「沒有時間窗」地繼續做出一團糟的結果。
+  指定分支（`snakers4/silero-vad:master`）或改用本機路徑就能解決；0.3.0 改用 faster-whisper 時連 VAD 的用法也換成丟掉不像說話的部分，才造成退步。
+  現在不用 VAD，離線也能跑。逐字稿快取在 `<stem>_work/asr.json`（整理歌詞與分析共用；格式第 4 版，舊的逐字稿會重做一次）。
+- 第二份逐字稿（中文、選用）：Qwen3-ASR-1.7B（2026-01，Apache-2.0，訓練資料含歌聲與帶伴奏的整首歌）。`karastrum/qwen_asr_backend.py`
+  逐段辨識人聲分軌有聲音的片段（`vocal_activity.asr_clips`，≤ 28 秒），字時間來自 Qwen3-ForcedAligner-0.6B；兩份逐字稿各排一次歌詞，
+  用「逐字稿裡被歌詞解釋的比例」較高的一份（被 `clean_segments` 丟掉的幻覺算沒解釋），選了 Qwen 時兩邊都聽到的行改用 Whisper 的時間與錨點
+  （`lyrics_prep._retime`：依行文字與順序對起來、時間差 ≤ 20 秒；Qwen 對齊器在重複的行上會落到相鄰那一次）。
+  只在量過的條件下用：中文、CUDA 顯示卡 ≥ 7.5 GB（兩個模型峰值 5.9 GB）、模型已用 `tools/fetch_models.py --qwen` 下載（約 6.5 GB，分析不會自己下載）；
+  否則照舊只用 Whisper（`--second-asr off` 也可關掉）。快取在 `<stem>_work/asr_qwen.json`，出錯（例如顯示卡記憶體不足）退回只用 Whisper。
+  推論程式在 `vendor/qwen-asr/`（未修改；pip 套件會帶進 gradio 等 38 個用不到的套件）。15 首人工標註、完整 analyze.py：
+
+  | 逐字稿 | 放對的行 | 找到的行 | 字層級找到 |
+  |---|---|---|---|
+  | 只用 Whisper | 98.5% | 96.1% | 96.5% |
+  | Whisper＋Qwen3-ASR（擇優＋共同聽到的行用 Whisper 的時間） | 98.9% | 97.8% | 98.0% |
+
+  沒有一首變差；Whisper 在整段主歌上編字的 WlGLJIbbzZU 找到的行 90% → 100%。句首對人聲起點與只用 Whisper 相同（±0.5 秒內 76%）。
+  試過但沒用：整首交給套件（每 180 秒一塊，字時間差好幾秒，放對的行 64%）、把歌詞當上下文提示（照著提示寫出沒唱的歌詞，放對的行 67%）、
+  用 Qwen3-ForcedAligner 取代 wav2vec2 做最後對齊（句首 ±0.5 秒內 64–72%，現在 76%）。A4 每首多約 1 分鐘（第一次分析；之後讀快取）。
   拍子層級：beat_this 偶爾整段跟在八分音符上（sEqW0BXLX9A 後半 176 BPM，「強拍」每 4 個偵測拍一次＝半小節）。偵測拍局部速度超過 140 BPM、
   至少 16 拍的段落會被檢查，條件都成立才減半（保留強拍所在的那一半）：強拍間隔是偶數個偵測拍（≥75%），且伴奏 onset 包絡以「每拍取樣 8 點」
   後的自相關「隔 2 拍 ÷ 隔 1 拍」≥ 1.15（節奏每兩個偵測拍才重複一次，例如低音鼓／小鼓一來一往、中間沒有八分音符），
@@ -220,7 +241,7 @@ vocals ───► A4 ⓪ 歌詞整理（--arrange，預設 auto＝一律整理
 | wav2vec2-large-xlsr-53-chinese-zh-cn（中文對齊） | 1.2 GB | `~/.cache/huggingface/hub` |
 | WAV2VEC2_ASR_BASE_960H（英文對齊） | 360 MB | `~/.cache/torch/hub` |
 | 其他語言的對齊模型（用到才下載，一個語言一個） | 0.4–1.2 GB | `~/.cache/huggingface/hub`；清單見下方「歌詞語言」 |
-| silero VAD | 2 MB | `~/.cache/torch/hub` |
+| Qwen3-ASR-1.7B＋Qwen3-ForcedAligner-0.6B（選用，中文歌詞的第二份逐字稿；只用 `tools/fetch_models.py --qwen` 下載，分析不會自己下載） | 6.5 GB | `~/.cache/huggingface/hub` |
 
 ### 歌詞語言
 

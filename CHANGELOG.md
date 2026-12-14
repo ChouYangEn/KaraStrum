@@ -10,6 +10,12 @@
 ### Added
 - README 新增「目前狀態：早期版本 0.x（實驗版）」（實際做過／還沒做／有問題請回報，還沒做的項目連到 GitHub issue #1–#7）與「使用前須知」（環境與硬體、不需要雲端 AI、第一次下載的大小、準確度預期、影片說明只留歌詞、資料位置、版權）
 - `karastrum/vocal_activity.py`：人聲分軌上的歌唱偵測（能量，相對 97 百分位 −32 dB、絕對 −50 dBFS 以上），給插入行的人聲空間、時間窗與選用的 `ASR_REGIONS = "energy"`；`tests/vocal_activity_unit.py`
+- 中文歌詞的第二份逐字稿 Qwen3-ASR-1.7B（`karastrum/qwen_asr_backend.py`、`analyze.py --second-asr auto|off`）：兩份逐字稿各排一次歌詞，
+  用歌詞解釋得較多的一份；選了 Qwen 時兩邊都聽到的行用 Whisper 的時間（它的字時間比較貼近歌聲）。15 首人工標註、完整分析：放對的行 98.5% → 98.9%、
+  找到的行 96.1% → 97.8%，沒有一首變差（Whisper 在整段主歌上編字的那首 90% → 100%）。只在中文、CUDA 顯示卡 ≥ 7.5 GB、模型已下載
+  （`python tools/fetch_models.py --qwen`，約 6.5 GB）時使用，否則照舊只用 Whisper；每首第一次分析多約 1 分鐘。推論程式放在 `vendor/qwen-asr/`
+  （Apache-2.0、未修改），不新增 Python 套件。試過但沒用：把歌詞當上下文提示（會寫出沒唱的歌詞）、用 Qwen3-ForcedAligner 取代 wav2vec2 對齊（句首較不準）；
+  `tests/qwen_backend_unit.py`
 - `analyze.py --jobs auto|1`：A2 節拍與 A3 和弦在第二個行程裡與 A4 歌詞同時跑（預設 `auto`）。兩者只讀 A1 的分軌；需要 htdemucs_6s 時先分離完才分出行程，兩個大 GPU 模型不同時佔記憶體。實測 3 分 17 秒的歌 A4 77 秒、A2＋A3 35 秒完全被蓋過，輸出與依序執行逐位元組相同
 
 ### Changed

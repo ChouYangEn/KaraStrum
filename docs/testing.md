@@ -35,6 +35,7 @@ python tests/import_test.py             # 本機檔案匯入＋找 YouTube 原�
 python tests/lang_unit.py               # 多語言：語言判斷、斷詞、詞界、字彙分解、模型授權表、從多語原文擷取一種語言（約 1 秒）
 python tests/lyrics_prep_unit.py        # 歌詞整理：真實 YouTube 說明欄清理（標題／製作名單／翻譯行／段落標題）、合成逐字稿上的全域最佳比對（重複段落、插入沒聽清的短行、沒唱的行刪掉）、段落命名、ASR 單位時間、端到端；最差情況貼法（標籤寫在行內或打錯字、演唱者標記、指示行、整段寫成一行與依停頓斷行、段落只寫一次且順序與演唱不同、錄音裡的講話與字幕雜訊）、慢歌長句跨間奏（約 1 秒，不需模型）
 python tests/vocal_activity_unit.py     # 人聲分軌的歌唱偵測與 Whisper 片段（換氣不切、間奏切、只有分離殘音＝沒唱）、逐字稿過濾留下重複唱的尾奏、擋掉靜音上的製作名單（合成音訊，約 1 秒，不需模型）
+python tests/qwen_backend_unit.py      # Qwen3-ASR 第二份逐字稿（不需模型）：何時使用（語言、CUDA）、字時間組成段落、vendor/qwen-asr 檔案與 VERSION.txt 相符且可載入（沒裝 nagisa 也行）、asr_qwen.json 快取、失敗時退回只用 Whisper（約 5 秒）
 python tests/import_e2e.py [shot_dir]   # 首頁本機檔案／候選清單／語言選單的瀏覽器測試（Playwright：pip install playwright；--chrome 指定瀏覽器）
 python tests/security_e2e.py            # 安全性：XSS、CSP、白名單、請求限制、觀眾視窗（會啟動暫存伺服器，需 selenium + Chrome）
 python tests/deps_check.py [--align zh]  # 依賴都能 import；--align zh 另外檢查中文對齊模型只下載一份權重

@@ -58,6 +58,8 @@ Python 套件由使用者自己 `pip install`，模型第一次執行時自動�
 | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) 1.3.2（npm `signalsmith-stretch`，Web Audio／WASM 版；內含 Signalsmith Linear 與 Emscripten 產生的載入程式，皆 MIT） | MIT | `vendor/signalsmith-stretch/`（`LICENSE.txt` 全文、`VERSION.txt` 來源與 sha256，檔案未修改） | 播放器與歌譜頁的音檔即時變調（[transpose-capo.md](transpose-capo.md)） |
 | [OpenSheetMusicDisplay](https://github.com/opensheetmusicdisplay/opensheetmusicdisplay) 3.0.0（npm `opensheetmusicdisplay` 的瀏覽器 build `opensheetmusicdisplay.min.js`）；bundle 內含 [VexFlow](https://github.com/0xfe/vexflow) 1.2.93（MIT）與 JSZip 3.10.2（MIT／GPL-3.0 雙授權，**依 MIT 使用**）、pako、loglevel、typescript-collections、lie、immediate、setImmediate（皆 MIT） | BSD-3-Clause（OSMD）＋ MIT | `vendor/opensheetmusicdisplay/`（`LICENSE.txt`＝各部分授權全文、上游的 `opensheetmusicdisplay.min.js.LICENSE.txt`、`VERSION.txt` 來源／integrity／sha256，檔案未修改） | 匯出頁的主旋律譜／鋼琴譜：匯出工作讓系統 Edge／Chrome 以 file:// 載入它，把 MusicXML 排成 SVG（[export.md](export.md)「五線譜」）；伺服器不對外提供 |
 
+| [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) 推論程式 0.0.6（PyPI `qwen-asr` wheel 內的 `qwen_asr/` 資料夾） | Apache-2.0 | `vendor/qwen-asr/`（`LICENSE.txt` 全文、`VERSION.txt` 來源／wheel sha256／各檔 sha256，檔案未修改；不用 pip 安裝，因為它的依賴宣告會帶進 gradio、flask 等 38 個用不到的套件） | 中文歌詞的第二份逐字稿（`karastrum/qwen_asr_backend.py`，只有下載了 Qwen 模型且顯示卡 ≥ 7.5 GB 時才用；伺服器不對外提供） |
+
 再放第三方程式碼進 repo 時同樣要附授權檔與來源版本，且不可放入 GPL 等會要求整個專案改授權的程式碼。安裝包要帶 `vendor/` 整個資料夾。
 
 ### 安裝包
@@ -87,7 +89,8 @@ swift-f0（MIT）不在上表：PyPI metadata 就寫 MIT，建置不會列出（
 | 用途 | 模型 | 授權 |
 |---|---|---|
 | 語音辨識（找每句大概位置，所有語言） | OpenAI Whisper large-v3（faster-whisper 轉換版 Systran/faster-whisper-large-v3）；安裝版沒有大顯示卡時用 medium（Systran/faster-whisper-medium） | MIT |
-| 人聲偵測 | Silero VAD | MIT |
+| 歌聲辨識（中文歌詞的第二份逐字稿，選用：`tools/fetch_models.py --qwen`） | Qwen/Qwen3-ASR-1.7B、Qwen/Qwen3-ForcedAligner-0.6B | Apache-2.0 |
+| 人聲偵測（faster-whisper 內建，KaraStrum 不再使用） | Silero VAD | MIT |
 | 英文對齊 | torchaudio `WAV2VEC2_ASR_BASE_960H`（WhisperX 預設） | MIT |
 | 中、日、西、法、德、義、葡、荷、俄、波蘭、匈牙利、芬蘭、希臘、阿拉伯、波斯文對齊 | `jonatasgrosman/wav2vec2-large-xlsr-53-*` | Apache-2.0 |
 | 韓文 | `kresnik/wav2vec2-large-xlsr-korean` | Apache-2.0 |
