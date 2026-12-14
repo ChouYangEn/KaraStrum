@@ -86,12 +86,13 @@ SIMPLE = {
     "third7_prior": -0.15,   # maj7 / m7: their 7th is the 3rd harmonic of the chord's 3rd, which the
                              # transcription leaves partly in place (A -> Amaj7, Em -> Em7)
     "sus_prior": -0.40,      # on top of QPRIOR: an F read as Csus4 (the 4th = F's root) was the common error
-    "key_bonus": 0.06,       # added to chords inside the local key (every tone and the bass); 0.12 before erased
-                             # the borrowed chords of 你的創造 (Fm, Gm7); off costs more than halved
+    "key_bonus": 0.12,       # added to chords inside the local key (every tone and the bass). With the settings
+                             # here 0.12 vs 0.06 on the 29 songs: F1 0.548 vs 0.546, 16 vs 19 distinct chords (sheets
+                             # 9); the synthetic test song 91 / 96 % vs 78 / 83 % (exact / majmin); 0 is worse
     "key_win": 40.0,         # seconds, the local key window (~16 bars at 96 BPM)
     "leading_tone": 0,       # 1: a minor key's scale also holds its leading tone (major V)
-    "vocab_bonus": 0.06,     # song vocabulary: chord families (root + maj / min) the previous pass used ...
-    "vocab_var_bonus": 0.06, # ... and the exact chords it used, ...
+    "vocab_bonus": 0.12,     # song vocabulary: chord families (root + maj / min) the previous pass used ...
+    "vocab_var_bonus": 0.12, # ... and the exact chords it used, ...
     "vocab_share": 0.03,     # ... full bonus from this share of the sounding frames on
     "passes": 3,             # re-decoding passes: key prior, then key + vocabulary (x2)
     "split_cover": 0.45,     # snap: a half-bar change needs this share of its half (0.6 before: F1 -0.011 with
