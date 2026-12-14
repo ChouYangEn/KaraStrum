@@ -62,7 +62,9 @@ HARM_DECAY = 0.7  # partial amplitude decay of the note templates (Chordino uses
 # log-prior per quality (added to the template cosine); slash chords get SLASH_PRIOR extra
 QPRIOR = {"": 0.0, "m": 0.0, "7": 0.0, "maj7": -0.005, "m7": 0.0, "sus4": -0.10, "sus2": -0.11}  # tuned: see CHANGELOG
 SLASH_PRIOR = -0.05
-BASS_W = 0.15       # weight of the bass-register evidence for the chord's bass note
+BASS_W = 0.6        # weight of the bass-register evidence for the chord's bass note. 0.15 before: on 29 worship songs
+#                     with sheet chords per lyric line, 0.6 raised majmin F1 0.481 -> 0.548 (24 songs better, none
+#                     worse by > 0.02); flat from 0.45 to 1.0 (docs/architecture.md)
 SWITCH_PEN = 0.5    # Viterbi penalty for changing chord
 # --chord-complexity (analyze.py): "full" = the recogniser above exactly as tuned on the reference
 # song (every chord tone may be the bass, 7ths free, SWITCH_PEN). "simple" (default) = a lead sheet a
@@ -73,21 +75,28 @@ SWITCH_PEN = 0.5    # Viterbi penalty for changing chord
 # Measured with tests/chord_bench.py (docs/architecture.md).
 COMPLEXITIES = ("simple", "full")
 SIMPLE = {
-    "switch_pen": 3.0,       # Viterbi penalty per chord change (full: SWITCH_PEN)
-    "slash3_prior": -0.05,   # replaces SLASH_PRIOR for a major triad over its 3rd (D/F#, G/B) ...
-    "slash_prior": -0.12,    # ... and any other slash chord: the bass must clearly beat the root
-    "seventh_prior": -0.06,  # dominant 7: kept when the 7th is clearly there
-    "third7_prior": -0.10,   # maj7 / m7: their 7th is the 3rd harmonic of the chord's 3rd, which the
+    "switch_pen": 1.0,       # Viterbi penalty per chord change (full: SWITCH_PEN). 3.0 before: it dropped ~1 chord per
+                             # lyric line on real songs (recall 0.46 -> 0.39 vs 0.2.0); 1.0-1.5 measured best
+    # the priors below scale with BASS_W (0.6; they were set for 0.15): with the stronger bass evidence a slash
+    # chord, a 7th and a sus need that much more to win. On the 29 songs the lead sheets hold 11 % slash chords,
+    # 7 % 7ths, 1 % sus; these priors give 11 / 11 / 1 % (without them 21 / 17 / 20 %) at the same F1
+    "slash3_prior": -0.20,   # replaces SLASH_PRIOR for a major triad over its 3rd (D/F#, G/B) ...
+    "slash_prior": -0.48,    # ... and any other slash chord: the bass must clearly beat the root
+    "seventh_prior": -0.12,  # dominant 7: kept when the 7th is clearly there
+    "third7_prior": -0.15,   # maj7 / m7: their 7th is the 3rd harmonic of the chord's 3rd, which the
                              # transcription leaves partly in place (A -> Amaj7, Em -> Em7)
-    "sus_prior": -0.03,      # on top of QPRIOR
-    "key_bonus": 0.12,       # added to chords inside the local key (every tone and the bass)
+    "sus_prior": -0.40,      # on top of QPRIOR: an F read as Csus4 (the 4th = F's root) was the common error
+    "key_bonus": 0.06,       # added to chords inside the local key (every tone and the bass); 0.12 before erased
+                             # the borrowed chords of 你的創造 (Fm, Gm7); off costs more than halved
     "key_win": 40.0,         # seconds, the local key window (~16 bars at 96 BPM)
     "leading_tone": 0,       # 1: a minor key's scale also holds its leading tone (major V)
-    "vocab_bonus": 0.12,     # song vocabulary: chord families (root + maj / min) the previous pass used ...
-    "vocab_var_bonus": 0.12, # ... and the exact chords it used, ...
+    "vocab_bonus": 0.06,     # song vocabulary: chord families (root + maj / min) the previous pass used ...
+    "vocab_var_bonus": 0.06, # ... and the exact chords it used, ...
     "vocab_share": 0.03,     # ... full bonus from this share of the sounding frames on
     "passes": 3,             # re-decoding passes: key prior, then key + vocabulary (x2)
-    "split_cover": 0.6,      # snap: a half-bar change needs this share of its half
+    "split_cover": 0.45,     # snap: a half-bar change needs this share of its half (0.6 before: F1 -0.011 with
+                             # the settings above, 1.33 instead of 1.47 chords per bar)
+    "min_frames": 4,         # a chord shorter than this many frames (~0.37 s) joins a neighbour (_merge_short_runs)
 }
 # --chord-source stems (htdemucs_6s, see separate.separate_stems): the chord tones are read from
 # the sum of HARM_STEMS (everything but drums, vocals and bass), the bass note from BASS_STEM
@@ -286,6 +295,7 @@ def _recognise(notes, Ht, Hb, sr, hop, duration, complexity="simple"):
             extra += np.append(vb, SIMPLE["vocab_bonus"] + SIMPLE["vocab_var_bonus"])[:, None]
             score = em + extra
             path = _viterbi(score, pen)
+        path = _merge_short_runs(path, score, int(SIMPLE["min_frames"]))
 
     F = len(path)
     runs, start = [], 0
@@ -300,6 +310,28 @@ def _recognise(notes, Ht, Hb, sr, hop, duration, complexity="simple"):
         t1 = float(t_frames[b]) if b < F else duration
         segs.append((t0, t1, labels[path[a]], c, alt))
     return segs
+
+
+def _merge_short_runs(path, score, min_frames):
+    """Runs of the path shorter than min_frames take the label of the neighbouring run that scores better over
+    them (repeated until none is left): the lower switching penalty of "simple" follows real changes, and a
+    sub-beat blip of another chord is not one."""
+    path = path.copy()
+    for _ in range(len(path)):
+        cuts = np.flatnonzero(np.diff(path)) + 1
+        starts = np.concatenate([[0], cuts])
+        ends = np.concatenate([cuts, [len(path)]])
+        if len(starts) < 2:
+            break
+        lens = ends - starts
+        k = int(np.argmin(lens))
+        if lens[k] >= min_frames:
+            break
+        a, b = starts[k], ends[k]
+        cand = [path[a - 1]] if k > 0 else []
+        cand += [path[b]] if k + 1 < len(starts) else []
+        path[a:b] = max(cand, key=lambda s: score[s, a:b].sum())
+    return path
 
 
 def _chord_family(roots, quals):
