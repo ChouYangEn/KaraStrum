@@ -17,9 +17,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from karastrum.align import CJK_RE, norm_unit, unit_similarity  # noqa: E402
-from karastrum.lyrics_prep import (_units, arrange_lines, arrange_lyrics, asr_unit_stream,  # noqa: E402
-                                   build_lyrics_txt, clean_lyrics, extract_language, label_sections,
-                                   name_sections)
+from karastrum.lyrics_prep import (_retime, _units, arrange_lines, arrange_lyrics, arrangement_report,  # noqa: E402
+                                   asr_unit_stream, build_lyrics_txt, clean_lyrics, extract_language,
+                                   label_sections, name_sections)
 
 fails = []
 
@@ -503,6 +503,13 @@ _, out = clean_lyrics("【祢的創造 Your Creation】\n\n聽海浪唱著\n看�
 check("clean: a 【song title】 line is not taken as a section header", [o["section"] for o in out] == [None] * 4,
       repr([o["section"] for o in out]))
 
+# ---- lyric lines punctuated as sentences (two sung lines in one) are lyrics; the channel's prose is not
+_, out = clean_lyrics("神啊我的心切慕祢，如鹿切慕溪水；\n惟有祢是我心所愛，我渴慕來敬拜祢。\n\n"
+                      "歡迎留言，喜歡請點讚；請訂閱我們的頻道。\n", "zh")
+check("clean: 惟有祢是我心所愛，我渴慕來敬拜祢。 kept, the 歡迎留言… prose dropped",
+      [o["line"] for o in out] == ["神啊我的心切慕祢，如鹿切慕溪水；", "惟有祢是我心所愛，我渴慕來敬拜祢。"],
+      repr([o["line"] for o in out]))
+
 # ---- extract_language (compat wrapper): same lines, grouped per stanza with the section name
 lang, st = extract_language(DESC["jHpqPOc9TCA"][1], "auto", DESC["jHpqPOc9TCA"][0])
 named = [(s["name"], s["lines"]) for s in st if s["name"]]
@@ -666,6 +673,25 @@ check("arrange (f) identical lines in the text: chain follows the text order", [
 label_sections(L_f, sung)
 check("arrange (f): 3 occurrences", [k for k, _ in occurrences(sung)] == [0, 1, 1], repr(occurrences(sung)))
 
+# ---- (g) the text writes every repeat out (A B C C) but the recording sings A B C: the text order is followed,
+# the unused copy of C is dropped - and not reported as "not heard" (its text was sung)
+SONG_G = SONG + [SONG[2]]
+L_g = mk_lines(SONG_G)
+order_g = stanza_order(L_g, [0, 1, 2])
+sung, dropped = arrange_lines(L_g, sung_stream(L_g, order_g), "zh", log=quiet)
+check("arrange (g) text A B C C, sung A B C: the text order", [s["src"] for s in sung] == order_g,
+      repr([s["src"] for s in sung]))
+check("arrange (g): the copy is dropped", dropped == [i for i, l in enumerate(L_g) if l["stanza"] == 3], repr(dropped))
+label_sections(L_g, sung)
+rep = arrangement_report(L_g, sung, dropped)
+check("arrange (g): the dropped copy is not reported as not heard", not any("not heard" in m for m in rep), repr(rep))
+
+# ---- (h) talk and ad-libs between stanzas (a worship leader) are garbage, the order is kept
+talk = _units("好讓我們一起高舉雙手來敬拜祂哈利路亞", "zh")
+sung, dropped = arrange_lines(L, sung_stream(L, order, filler=talk), "zh", log=quiet)
+check("arrange (h): with talk between stanzas, same order", [s["src"] for s in sung] == order,
+      repr([s["src"] for s in sung]))
+
 # ---- nothing recognisable: everything dropped
 sung, dropped = arrange_lines(L, _units("龍虎鳳龜鶴鷹豹熊鹿貓狗雞鴨鵝羊牛馬豬兔" * 3, "zh"), "zh", log=quiet)
 check("arrange: unrelated transcript -> nothing sung, all dropped", sung == [] and dropped == list(range(len(L))),
@@ -773,6 +799,119 @@ try:
 except ValueError:
     raised = True
 check("e2e: no lyric lines -> ValueError", raised)
+
+
+# ================================================================== 6. worst-case pasted text
+# Every section once, labels inline or with typos, in an order that is not the sung order, a whole stanza on
+# one row, instructions and promo lines; the transcript has talk and subtitle junk between the stanzas.
+WORST = ("詞曲：王小明 編曲：陳大文\n"
+         "[Chour] 祢創造各有不同 每個行星都走在 主的道路中間\n\n"
+         "Verse: 聽海浪唱著\n看夕陽說著\n祢的美\n就算一個人也可以和祢約會\n\n"
+         "Verse 2：城市的喧囂 夜景的美好 祢陪我 看我最愛的電影也陪我唱歌\n\n"
+         "Repeat Chorus x2\n副歌重複兩次\n(間奏)\n歡迎訂閱我們的頻道，記得按讚分享開啟小鈴鐺！\n")
+_, wl = clean_lyrics(WORST, "zh")
+check("worst: inline labels taken off, credits / instructions / promo dropped",
+      [l["line"] for l in wl] == ["祢創造各有不同 每個行星都走在 主的道路中間", "聽海浪唱著", "看夕陽說著", "祢的美",
+                                  "就算一個人也可以和祢約會", "城市的喧囂 夜景的美好 祢陪我", "看我最愛的電影也陪我唱歌"],
+      repr([l["line"] for l in wl]))
+check("worst: inline labels start their sections (typo kept as the user wrote it)",
+      [l["section"] for l in wl] == ["Chour"] + ["Verse"] * 4 + ["Verse 2"] * 2, repr([l["section"] for l in wl]))
+check("worst: a row holding a stanza is split into lines of at most 16 units, nothing lost",
+      all(len(_units(l["line"], "zh")) <= 16 for l in wl[5:])
+      and "".join(_units(" ".join(l["line"] for l in wl[5:]), "zh")) == "".join(_units(
+          "城市的喧囂 夜景的美好 祢陪我 看我最愛的電影也陪我唱歌", "zh")))
+_, sl = clean_lyrics("男：讚美祢 女：敬拜祢\n(合) 哈利路亞 哈利路亞\nChorus: 我要一次又一次\n\n"
+                     "這首歌描述了大衛在曠野中的經歷，他在困境中仍然尋求神。我們盼望透過這首歌與你一起經歷神。\n", "zh")
+check("worst: singer labels removed anywhere in the line; a lyric with 一次 is not an instruction; prose dropped",
+      [l["line"] for l in sl] == ["讚美祢 敬拜祢", "哈利路亞 哈利路亞", "我要一次又一次"], repr([l["line"] for l in sl]))
+_, cl = clean_lyrics("V1: 在乾旱無水之地 我渴慕祢\nPC: 在曠野無人之處 我尋求祢\nCh2：住在祢裡面\n", "zh")
+check("worst: section codes become names (V1 -> Verse 1, PC -> Pre-Chorus, Ch2 -> Chorus 2)",
+      [l["section"] for l in cl] == ["Verse 1", "Pre-Chorus", "Chorus 2"], repr(cl))
+_, el = clean_lyrics("Key: G\nTempo: 72\nV1: Amazing grace how sweet the sound\nThat saved a wretch like me\n", "auto")
+check("worst: English 'Key: G' / 'Tempo: 72' are not taken for label + lyric",
+      [l["line"] for l in el] == ["Amazing grace how sweet the sound", "That saved a wretch like me"], repr(el))
+check("worst: a long lyric line without spaces is not split",
+      [l["line"] for l in clean_lyrics("[Verse] 神啊我的心切慕祢，如鹿切慕溪水；\n", "zh")[1]] == ["神啊我的心切慕祢，如鹿切慕溪水；"])
+# sung: Verse, Verse 2, Chorus, talk, Verse 2, Chorus, Chorus (the text lists Chorus first)
+order = stanza_order(wl, [1, 2, 0, 2, 0, 0])
+segs, t = [], 3.0
+for n, i in enumerate(order):
+    text = wl[i]["line"]
+    k = len(_units(text, "zh"))
+    segs.append({"start": t, "end": t + 0.4 * k, "text": text,
+                 "words": [{"word": ch, "start": t + 0.4 * j, "end": t + 0.4 * j + 0.3}
+                           for j, ch in enumerate(_units(text, "zh"))]})
+    t += 0.4 * k + 0.6
+    if n == 6:  # the leader talks, then a subtitle hallucination
+        for junk in ("我們一起來敬拜 哈利路亞 感謝主 大家一起唱", "歡迎訂閱 按讚 分享 開啟小鈴鐺"):
+            segs.append({"start": t, "end": t + 3.0, "text": junk})
+            t += 4.0
+_, wsung, wdrop = arrange_lyrics(WORST, segs, "zh", log=quiet)
+check("worst: sung order recovered (sections in their own order, repeats, talk ignored)",
+      [x["src"] for x in wsung] == order, repr([x["src"] for x in wsung]))
+
+# a slow line held over an interlude: the span counts singing only
+slow = [{"line": "藏我在 翅膀蔭下 遮蓋我 在你大能手中", "section": None, "stanza": 0}]
+su = _units(slow[0]["line"], "zh")
+st = [0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0] + [15.0 + 1.5 * j for j in range(len(su) - 7)]  # 5 s interlude after 下
+sung_slow, _ = arrange_lines(slow, su, "zh", log=quiet, asr_times=st,
+                             vocal_spans=[(0.0, 10.0), (15.0, 15.0 + 1.5 * (len(su) - 7))])
+check("slow line over an interlude still matches (span counted in singing seconds)",
+      len(sung_slow) == 1 and sung_slow[0]["asr"] is not None, repr(sung_slow))
+sung_glued, _ = arrange_lines(slow, su, "zh", log=quiet, asr_times=st, vocal_spans=[(0.0, 40.0)])
+check("... but not over the whole line when there was singing in the gap (two passages glued)",
+      not sung_glued or sung_glued[0]["asr"] != (0, len(su)), repr(sung_glued))
+
+# a row of six 5-unit chunks: by length alone it splits into three lines of 10; the singer pauses after the
+# third chunk only (two lines of 15) -> resplit_rows follows the recording
+ROW = "天父的慈愛 永遠不改變 祢的信實啊 每天都新鮮 我要來歌頌 直到永永遠"
+_, rl = clean_lyrics("[Verse] " + ROW + "\n", "zh")
+words, t = [], 2.0
+for i, u in enumerate(_units(ROW, "zh")):
+    words.append({"word": u, "start": t, "end": t + 0.35})
+    t += 2.5 if i + 1 == 15 else 0.4
+_, rsung, _ = arrange_lyrics("[Verse] " + ROW + "\n", [{"start": 2.0, "end": t, "text": ROW, "words": words}], "zh",
+                             log=quiet)
+check("row: without the recording a 30-unit row splits by length (three lines of 10)",
+      [len(_units(l["line"], "zh")) for l in rl] == [10, 10, 10], repr([l["line"] for l in rl]))
+check("row: with the recording it splits where the singer pauses (two lines of 15)",
+      [x["line"] for x in rsung] == ["天父的慈愛 永遠不改變 祢的信實啊", "每天都新鮮 我要來歌頌 直到永永遠"],
+      repr([x["line"] for x in rsung]))
+
+# two transcripts (Whisper, Qwen3-ASR): the lyrics are arranged with the one they explain best
+good = [{"start": 5.0 + 4 * n, "end": 8.0 + 4 * n, "text": L[i]["line"]} for n, i in enumerate(stanza_order(L, [0, 1, 2]))]
+bad = [dict(g, text="請不吝點讚訂閱轉發打賞支持明鏡與點點欄目" if n % 2 else g["text"]) for n, g in enumerate(good)]
+logged = []
+_, s2, _ = arrange_lyrics(RAW, bad, "zh", log=logged.append, alt_segments=good)
+check("two transcripts: the one the lyrics explain best is used (every line found)",
+      [x["src"] for x in s2] == stanza_order(L, [0, 1, 2]) and all(x["time"] for x in s2), repr([x["src"] for x in s2]))
+check("two transcripts: the choice is logged", any("transcript used: Qwen3-ASR" in m for m in logged), repr(logged[:3]))
+logged = []
+_, s3, _ = arrange_lyrics(RAW, good, "zh", log=logged.append, alt_segments=bad)
+check("two transcripts: Whisper kept when it is the better one",
+      any("transcript used: Whisper" in m for m in logged) and [x["src"] for x in s3] == stanza_order(L, [0, 1, 2]),
+      repr(logged[:3]))
+
+# re-timing: lines both transcripts heard take Whisper's times; a line only the second one heard keeps its time
+# when it fits between its re-timed neighbours, else it is placed between them
+def occ(line, t):
+    return {"line": line, "time": t, "window": t, "anchors": [(0, t[0], t[0] + 0.3)] if t else None}
+
+
+q = [occ("住在祢裡面", (120.0, 124.0)), occ("如同枝子", (125.0, 128.0)), occ("住在祢裡面", (131.0, 134.0)),
+     occ("領受生命", (136.0, 139.0)), occ("只有我聽到", (200.0, 203.0))]
+w = [occ("住在祢裡面", (115.0, 119.0)), occ("如同枝子", (122.0, 125.0)), occ("住在祢裡面", (129.0, 132.0)),
+     occ("領受生命", (135.0, 138.0)), occ("尾聲", (150.0, 152.0))]
+k = _retime(q, w)
+check("retime: lines heard by both take Whisper's times (a repeated line on the neighbouring repeat is fixed)",
+      k == 4 and [x["time"][0] for x in q[:4]] == [115.0, 122.0, 129.0, 135.0] and q[0]["anchors"][0][1] == 115.0,
+      repr([x["time"] for x in q]))
+check("retime: a line only the second transcript heard keeps its time when it fits", q[4]["time"] == (200.0, 203.0))
+q = [occ("住在祢裡面", (120.0, 124.0)), occ("只有我聽到", (126.0, 127.0)), occ("如同枝子", (125.0, 128.0))]
+w = [occ("住在祢裡面", (115.0, 119.0)), occ("如同枝子", (122.0, 125.0))]
+_retime(q, w)
+check("retime: ... and is placed between its neighbours when it does not",
+      q[1]["time"] is None and q[1]["window"] is None and q[1]["anchors"] is None, repr(q[1]))
 
 print()
 print("ALL PASS" if not fails else f"{len(fails)} FAIL: " + ", ".join(fails))

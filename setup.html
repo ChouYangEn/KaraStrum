@@ -384,7 +384,7 @@ function renderModels(){
   if(!ST) return;
   const p = plan();
   $("#modelList").innerHTML = ST.models.filter(m => m.group !== "asr" || m.asr === p.asr).filter(m => m.group !== "english" || p.english)
-    .filter(m => m.group !== "strum" || p.strum)
+    .filter(m => m.group !== "strum" || p.strum).filter(m => m.group !== "qwen")
     .map(m => `<li class="${m.present ? "ok" : ""}">${esc(m.label)}　<span>${gb(m.size)}</span>${m.present ? "　已下載" : ""}</li>`).join("");
 }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Download the analysis models ahead of time, resumably, into the caches the libraries read.
 
-    python tools/fetch_models.py [--asr auto|medium|large-v3] [--english] [--strum] [--only ID ...]
+    python tools/fetch_models.py [--asr auto|medium|large-v3] [--english] [--strum] [--qwen] [--only ID ...]
                                  [--list] [--check] [--machine]
 
 Without arguments: the models one analysis needs (Whisper for rough positions, the Chinese
@@ -84,6 +84,22 @@ MODELS: list[dict] = [
      "file": "beat_this-final0.ckpt",
      "sha256": "8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331", "size": 81058141,
      "note": "JKU 伺服器較慢，可能要幾分鐘"},
+    # optional (group "qwen"): the second transcript of Chinese lyrics (karastrum/qwen_asr_backend.py); used only
+    # when both are in the cache and the GPU has >= 7.5 GB - the analysis never downloads them itself
+    {"id": "qwen3-asr", "label": "歌聲辨識 Qwen3-ASR-1.7B（中文歌詞第二份逐字稿，8 GB 顯示卡）", "group": "qwen",
+     "kind": "hf", "repo": "Qwen/Qwen3-ASR-1.7B", "license": "Apache-2.0",
+     "files": {"chat_template.json": None, "config.json": None, "generation_config.json": None, "merges.txt": None,
+               "model-00001-of-00002.safetensors": "a4cd1f1a04d90b757dc7f7dd26254e69a013b19e80efe590a83c6a3bde8608d6",
+               "model-00002-of-00002.safetensors": "6e0b9d9e09e2e0238e7ef3cc8a484ab387e91b90f1900bedf88bc92d7929ccfc",
+               "model.safetensors.index.json": None, "preprocessor_config.json": None, "tokenizer_config.json": None,
+               "vocab.json": None},
+     "size": 4703055333},
+    {"id": "qwen3-aligner", "label": "Qwen3-ForcedAligner-0.6B（Qwen3-ASR 的逐字時間）", "group": "qwen",
+     "kind": "hf", "repo": "Qwen/Qwen3-ForcedAligner-0.6B", "license": "Apache-2.0",
+     "files": {"chat_template.json": None, "config.json": None, "generation_config.json": None, "merges.txt": None,
+               "model.safetensors": "47831d0e82f96b20e9034dba01a075ee06436654719f6a68289e49f1b65ce0e7",
+               "preprocessor_config.json": None, "tokenizer_config.json": None, "vocab.json": None},
+     "size": 1840013484},
     {"id": "align-en", "label": "英文歌詞對齊 wav2vec2（英文歌才需要）", "group": "english", "kind": "url",
      "license": "MIT",
      "url": "https://download.pytorch.org/torchaudio/models/wav2vec2_fairseq_base_ls960_asr_ls960.pth",
@@ -183,10 +199,11 @@ def _size(p: Path) -> int:
         return 0
 
 
-# groups of MODELS: "core" + the chosen "asr" = what every analysis needs; "english" and "strum" are optional
-def select(asr: str, english: bool = False, only=None, strum: bool = False) -> list[dict]:
+# groups of MODELS: "core" + the chosen "asr" = what every analysis needs; "english", "strum" and "qwen" are
+# optional
+def select(asr: str, english: bool = False, only=None, strum: bool = False, qwen: bool = False) -> list[dict]:
     """The models one analysis needs with this Whisper size (+ English alignment, + htdemucs_6s for the
-    strum analysis)."""
+    strum analysis, + Qwen3-ASR and its aligner for the second transcript of Chinese lyrics)."""
     if only:
         return [BY_ID[i] for i in only]
     out = [m for m in MODELS if m["group"] == "core" or (m["group"] == "asr" and m["asr"] == asr)]
@@ -194,6 +211,8 @@ def select(asr: str, english: bool = False, only=None, strum: bool = False) -> l
         out += [m for m in MODELS if m["group"] == "english"]
     if strum:
         out += [m for m in MODELS if m["group"] == "strum"]
+    if qwen:
+        out += [m for m in MODELS if m["group"] == "qwen"]
     return out
 
 
@@ -455,6 +474,9 @@ def main(argv=None) -> int:
     ap.add_argument("--english", action="store_true", help="also the English alignment model")
     ap.add_argument("--strum", action="store_true",
                     help="also htdemucs_6s (strum analysis; otherwise downloaded on its first use)")
+    ap.add_argument("--qwen", action="store_true",
+                    help="also Qwen3-ASR-1.7B + Qwen3-ForcedAligner-0.6B (about 6.5 GB): a second transcript of "
+                         "Chinese lyrics on a GPU with >= 7.5 GB (karastrum/qwen_asr_backend.py)")
     ap.add_argument("--only", nargs="+", choices=sorted(BY_ID), metavar="ID", help="just these models")
     ap.add_argument("--list", action="store_true", help="list the models and where they go")
     ap.add_argument("--check", action="store_true", help="print which models are present (JSON) and exit")
@@ -463,7 +485,7 @@ def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     asr = default_asr() if args.asr == "auto" else args.asr
-    models = select(asr, args.english, args.only, strum=args.strum)
+    models = select(asr, args.english, args.only, strum=args.strum, qwen=args.qwen)
     if args.check:
         print(json.dumps({m["id"]: present(m) for m in MODELS}))
         return 0

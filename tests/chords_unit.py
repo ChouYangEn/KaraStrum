@@ -231,7 +231,7 @@ bar = [{"beats": [0.0, 1.0, 2.0, 3.0], "end": 4.0}]
 C.snap_to_bars([(0.0, 2.0, "D"), (2.0, 4.0, "G")], bar, complexity="simple")
 check("snap simple: clean half-bar change kept", [c["chord"] for c in bar[0]["chord_changes"]] == ["D", "G"],
       str(bar[0]["chord_changes"]))
-segs = [(0.0, 2.0, "D"), (2.0, 3.0, "G"), (3.0, 3.4, "A"), (3.4, 4.0, "Bm")]
+segs = [(0.0, 2.0, "D"), (2.0, 2.8, "G"), (2.8, 3.4, "A"), (3.4, 4.0, "Bm")]  # G: 40 % of its half < split_cover
 C.snap_to_bars(segs, bar, complexity="full")
 full_ch = [c["chord"] for c in bar[0]["chord_changes"]]
 C.snap_to_bars(segs, bar, complexity="simple")
@@ -279,7 +279,8 @@ C.snap_to_bars([(0.0, 2.0, "D", 0.9, "Bm"), (2.0, 4.0, "D", 0.3, "Bm")], b, comp
 check("snap: a whole-bar chord keeps the smaller half, alt below CHORD_LOW",
       b[0]["chord_changes"] == [{"at_beat": 0, "chord": "D", "conf": 0.3, "alt": "Bm"}], str(b[0]["chord_changes"]))
 b = bar8()
-C.snap_to_bars([(0.0, 2.0, "D", 0.9, "Bm"), (2.0, 3.0, "G", 0.9, "Em"), (3.0, 4.0, "Em", 0.9, "G")], b, complexity="simple")
+C.snap_to_bars([(0.0, 2.0, "D", 0.9, "Bm"), (2.0, 2.8, "G", 0.9, "Em"), (2.8, 3.4, "Em", 0.9, "G"), (3.4, 4.0, "A", 0.9, "G")],
+               b, complexity="simple")
 check("snap simple: a bar left whole (weak split) -> the half it does not hold makes it 0, the other chord is alt",
       b[0]["chord_changes"] == [{"at_beat": 0, "chord": "D", "conf": 0.0, "alt": "G"}], str(b[0]["chord_changes"]))
 check("normalize_segments: label and runner-up normalised, 3-tuples kept",

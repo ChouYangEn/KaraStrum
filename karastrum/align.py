@@ -339,16 +339,25 @@ def _token_spans(res, owner, n_tokens):
 
 
 # ------------------------------------------------------------------ ASR (rough positions)
+# Which parts of the vocal stem Whisper decodes: "all" = the whole stem; "energy" = only the clips where it sounds
+# (karastrum.vocal_activity). On 12 worship songs with a hand-made sung sequence, the pipeline found 94 % of the
+# sung lines with "all" and 87 % with "energy" (97 % / 95 % of the placed lines right); Silero VAD (before) 63 %.
+# What "all" hallucinates over silence (credits, subtitle lines) is dropped by lyrics_prep.clean_segments.
+ASR_REGIONS = "all"
+
+
 def run_asr(audio16k, lang, device, model_name="large-v3", prompt=None, hotwords=None, log=print):
     """Whisper transcription of the vocals -> [{"start", "end", "text", "words": [{"word","start","end"}],
     "no_speech_prob", "avg_logprob", "compression_ratio"}] (the three scores feed lyrics_prep.clean_segments,
     which drops hallucinated segments). hotwords: the lyric lines (faster-whisper puts them in every window's
     prompt, so garbled passages are transcribed with the song's own words more often).
 
-    faster-whisper directly, with its built-in Silero VAD (bundled ONNX weights: nothing is fetched from the
-    network once the Whisper weights are cached). WhisperX's own ASR path was used before; its VAD step
-    downloads the Silero repository from GitHub on every run and, when that stalls, the alignment silently
-    went on without any ASR windows. Falls back to whisperx when faster-whisper is missing."""
+    faster-whisper directly. Which parts of the vocal stem Whisper decodes: ASR_REGIONS "energy" = the clips of
+    karastrum.vocal_activity (where the separated vocal stem carries sound), "all" = the whole stem. The
+    built-in Silero VAD (vad_filter) is not used: trained on speech, it dropped most of some songs' singing
+    (see vocal_activity). WhisperX's own ASR path was used before 0.3; its VAD step downloads the Silero
+    repository from GitHub on every run and, when that stalls, the alignment silently went on without any ASR
+    windows. Falls back to whisperx when faster-whisper is missing."""
     try:
         from faster_whisper import WhisperModel
     except ImportError:
@@ -368,9 +377,16 @@ def run_asr(audio16k, lang, device, model_name="large-v3", prompt=None, hotwords
         asr = load()
     try:
         kw = {"hotwords": hotwords} if hotwords else {}
+        if ASR_REGIONS == "energy":
+            from .vocal_activity import asr_clips, singing_spans
+
+            clips = asr_clips(singing_spans(audio16k))
+            log(f"  ASR: {len(clips)} clips of singing, {sum(b - a for a, b in clips):.0f} s")
+            if not clips:
+                return []
+            kw["clip_timestamps"] = [x for c in clips for x in c]
         segs_iter, _ = asr.transcribe(
-            np.ascontiguousarray(audio16k, dtype=np.float32), language=lang, beam_size=5,
-            vad_filter=True, vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 300},
+            np.ascontiguousarray(audio16k, dtype=np.float32), language=lang, beam_size=5, vad_filter=False,
             condition_on_previous_text=False,  # a sung repeat must not be "corrected" into the previous text
             initial_prompt=prompt, word_timestamps=True, **kw)
         segs = []
@@ -498,13 +514,17 @@ def _token_ranks(logp, seq, res, owner, n_tokens, blank):
     return np.array([float(np.median(p)) if p else big for p in per])
 
 
-def _repair_outliers(starts, ends, line_of, units, nlines):
+def _repair_outliers(starts, ends, line_of, units, nlines, pinned=None):
     """Fix two CTC pathologies in place; returns a mask of re-timed tokens.
 
-    1. head/tail tokens of a line flung far away (huge gap vs. the line's median gap)
+    1. head/tail tokens of a line flung far away (huge gap vs. the line's median gap) - unless a token of the
+       part that would move is pinned (Whisper heard it there, align_lyrics anchors): then the gap is a held
+       note, not a stray part (跟随你的脚……步: the head moved 5 s late onto the tail)
     2. repeated identical characters (e.g. 輕輕, 啦啦) collapsed onto one emission spike
     """
     rep = np.zeros(len(starts), bool)
+    if pinned is None:
+        pinned = np.zeros(len(starts), bool)
     for li in range(nlines):
         idx = np.flatnonzero(line_of == li)
         n = len(idx)
@@ -514,7 +534,9 @@ def _repair_outliers(starts, ends, line_of, units, nlines):
         med = max(0.15, float(np.median(gaps)))
         g = int(np.argmax(gaps))
         if gaps[g] > max(2.5, 5 * med):
-            if n - g - 1 <= g + 1:  # tail is the stray part -> extrapolate forward
+            if pinned[idx[g + 1:]].any() if n - g - 1 <= g + 1 else pinned[idx[:g + 1]].any():
+                pass  # the part that would move is where Whisper heard it: a held note, not a stray part
+            elif n - g - 1 <= g + 1:  # tail is the stray part -> extrapolate forward
                 for q in range(g + 1, n):
                     starts[idx[q]] = starts[idx[q - 1]] + med
                     ends[idx[q]] = starts[idx[q]] + 0.9 * med
@@ -535,13 +557,18 @@ def _repair_outliers(starts, ends, line_of, units, nlines):
 
 
 # ------------------------------------------------------------------ main entry
+ANCHOR_BEFORE = 1.0  # a unit Whisper heard over [a, b] is placed in [a - ANCHOR_BEFORE, b + ANCHOR_AFTER] (Whisper's
+ANCHOR_AFTER = 2.0   # word times run ~0.3-0.8 s early on singing); the relaxed pass triples both, the last drops them
+
+
 def align_lyrics(lines, vocals_path, duration, lang="auto", device="cpu", asr_model="large-v3",
                  use_asr=True, asr_prompt=False, min_conf=0.25, window_pad=2.5, work_dir=None,
-                 windows=None, log=print):
+                 windows=None, anchors=None, log=print):
     """lines: parse_lyrics() output. windows: optional list, one entry per line, (start, end) seconds where
     the line was heard (lyrics_prep.arrange_lyrics) or None; given, it replaces the ASR text matching as the
     rough line estimate (still padded by window_pad and checked for monotonicity); None lines get the gap
-    between their anchored neighbours."""
+    between their anchored neighbours. anchors: optional list, one entry per line, [(unit index, start, end)] of
+    the units Whisper heard (lyrics_prep._anchors) or None: those units stay near that span (ANCHOR_*)."""
     from .audio import load_audio
 
     if lang == "auto":
@@ -569,6 +596,19 @@ def align_lyrics(lines, vocals_path, duration, lang="auto", device="cpu", asr_mo
     if windows is not None and len(windows) != nlines:
         log(f"  WARNING: {len(windows)} windows for {nlines} lines; ignoring them")
         windows = None
+    if windows is None or anchors is None or len(anchors) != nlines:
+        anchors = None
+    tok_anchor = np.full(len(flat), np.nan)  # where Whisper heard a token: [tok_anchor, tok_anchor_end]
+    tok_anchor_end = np.full(len(flat), np.nan)
+    if anchors is not None:
+        first_tok = {}
+        for k, (li, ti, _, _) in enumerate(flat):
+            first_tok.setdefault(li, k)
+        for li, an in enumerate(anchors):
+            for ui, t0, t1 in an or []:
+                k = first_tok.get(li, -1) + int(ui)
+                if 0 <= k < len(flat) and flat[k][0] == li:
+                    tok_anchor[k], tok_anchor_end[k] = float(t0), max(float(t0), float(t1))
     if windows is not None or use_asr:
         try:
             if windows is not None:
@@ -636,6 +676,13 @@ def align_lyrics(lines, vocals_path, duration, lang="auto", device="cpu", asr_mo
                                for o in own])
                 hi = np.array([min(T - 1, int((win[line_of[toks[o]]][1] + extra) / FRAME))
                                if o >= 0 else T - 1 for o in own])
+                for q, o in enumerate(own):  # units Whisper heard stay near their time
+                    t = tok_anchor[toks[o]] if o >= 0 else np.nan
+                    if not np.isnan(t):
+                        a = max(lo[q], int((t - pad_mult * ANCHOR_BEFORE) / FRAME))
+                        b = min(hi[q], int((tok_anchor_end[toks[o]] + pad_mult * ANCHOR_AFTER) / FRAME))
+                        if a < b:
+                            lo[q], hi[q] = a, b
             res = ctc_viterbi(logp, seq, model.blank, lo, hi)
             if res is not None:
                 break
@@ -689,7 +736,10 @@ def align_lyrics(lines, vocals_path, duration, lang="auto", device="cpu", asr_mo
         low = [False] * nlines
     score = 1.0 / (1.0 + rank / k_rank)  # 1 = target is the top label at its spike
 
-    repaired = _repair_outliers(starts, ends, line_of, units, nlines)
+    # a token Whisper heard within its anchor window is where it was sung: never re-timed as a stray part
+    pinned = (~np.isnan(tok_anchor) & (starts >= np.nan_to_num(tok_anchor) - ANCHOR_BEFORE)
+              & (starts <= np.nan_to_num(tok_anchor_end) + ANCHOR_AFTER))
+    repaired = _repair_outliers(starts, ends, line_of, units, nlines, pinned)
     for li in range(nlines):
         if low[li]:
             repaired[line_of == li] = False
