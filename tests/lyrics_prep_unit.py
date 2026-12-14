@@ -17,9 +17,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from karastrum.align import CJK_RE, norm_unit, unit_similarity  # noqa: E402
-from karastrum.lyrics_prep import (_units, arrange_lines, arrange_lyrics, asr_unit_stream,  # noqa: E402
-                                   build_lyrics_txt, clean_lyrics, extract_language, label_sections,
-                                   name_sections)
+from karastrum.lyrics_prep import (_units, arrange_lines, arrange_lyrics, arrangement_report,  # noqa: E402
+                                   asr_unit_stream, build_lyrics_txt, clean_lyrics, extract_language,
+                                   label_sections, name_sections)
 
 fails = []
 
@@ -503,6 +503,13 @@ _, out = clean_lyrics("【祢的創造 Your Creation】\n\n聽海浪唱著\n看�
 check("clean: a 【song title】 line is not taken as a section header", [o["section"] for o in out] == [None] * 4,
       repr([o["section"] for o in out]))
 
+# ---- lyric lines punctuated as sentences (two sung lines in one) are lyrics; the channel's prose is not
+_, out = clean_lyrics("神啊我的心切慕祢，如鹿切慕溪水；\n惟有祢是我心所愛，我渴慕來敬拜祢。\n\n"
+                      "歡迎留言，喜歡請點讚；請訂閱我們的頻道。\n", "zh")
+check("clean: 惟有祢是我心所愛，我渴慕來敬拜祢。 kept, the 歡迎留言… prose dropped",
+      [o["line"] for o in out] == ["神啊我的心切慕祢，如鹿切慕溪水；", "惟有祢是我心所愛，我渴慕來敬拜祢。"],
+      repr([o["line"] for o in out]))
+
 # ---- extract_language (compat wrapper): same lines, grouped per stanza with the section name
 lang, st = extract_language(DESC["jHpqPOc9TCA"][1], "auto", DESC["jHpqPOc9TCA"][0])
 named = [(s["name"], s["lines"]) for s in st if s["name"]]
@@ -665,6 +672,25 @@ check("arrange (f) identical lines in the text: chain follows the text order", [
       repr([s["src"] for s in sung]))
 label_sections(L_f, sung)
 check("arrange (f): 3 occurrences", [k for k, _ in occurrences(sung)] == [0, 1, 1], repr(occurrences(sung)))
+
+# ---- (g) the text writes every repeat out (A B C C) but the recording sings A B C: the text order is followed,
+# the unused copy of C is dropped - and not reported as "not heard" (its text was sung)
+SONG_G = SONG + [SONG[2]]
+L_g = mk_lines(SONG_G)
+order_g = stanza_order(L_g, [0, 1, 2])
+sung, dropped = arrange_lines(L_g, sung_stream(L_g, order_g), "zh", log=quiet)
+check("arrange (g) text A B C C, sung A B C: the text order", [s["src"] for s in sung] == order_g,
+      repr([s["src"] for s in sung]))
+check("arrange (g): the copy is dropped", dropped == [i for i, l in enumerate(L_g) if l["stanza"] == 3], repr(dropped))
+label_sections(L_g, sung)
+rep = arrangement_report(L_g, sung, dropped)
+check("arrange (g): the dropped copy is not reported as not heard", not any("not heard" in m for m in rep), repr(rep))
+
+# ---- (h) talk and ad-libs between stanzas (a worship leader) are garbage, the order is kept
+talk = _units("好讓我們一起高舉雙手來敬拜祂哈利路亞", "zh")
+sung, dropped = arrange_lines(L, sung_stream(L, order, filler=talk), "zh", log=quiet)
+check("arrange (h): with talk between stanzas, same order", [s["src"] for s in sung] == order,
+      repr([s["src"] for s in sung]))
 
 # ---- nothing recognisable: everything dropped
 sung, dropped = arrange_lines(L, _units("龍虎鳳龜鶴鷹豹熊鹿貓狗雞鴨鵝羊牛馬豬兔" * 3, "zh"), "zh", log=quiet)
