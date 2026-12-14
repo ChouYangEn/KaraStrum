@@ -216,7 +216,146 @@ def arrange_lyrics_file(lyrics_path: Path, text: str, vocals: Path, work: Path, 
     return arranged, windows, anchors
 
 
+def harmony_stage(audio: Path, work: Path, rest: Path, duration: float, device: str, args, stems, why, log=log):
+    """A2 beats / bars and A3 chords (snapped to the bars). Runs in a second process (start_harmony) while
+    the main one does A4: both read only the A1 stems. stems / why: chord_stems() of the main process.
+    Returns {"bars", "ts", "tempo", "beat_backend", "chord_backend", "chord_src", "timings"}."""
+    from karastrum.beats import build_bars, onset_envelope, track_beats
 
+    timings = {}
+    # ---------------- A2 beats / bars
+    t0 = time.time()
+    log("  beats & downbeats")
+    bc = None if args.force else _cache(work / "beats.json", [rest], key=args.beat_backend + _code("beats"))
+    if bc:
+        log(f"  [cache] beats.json ({bc['backend']})")
+        beats, downbeats, beat_backend = bc["beats"], bc["downbeats"], bc["backend"]
+    else:
+        beats, downbeats, beat_backend = track_beats(rest, args.beat_backend, device, log=log)
+        beats, downbeats = [float(b) for b in beats], [float(d) for d in downbeats]
+        _save(work / "beats.json", {"beats": beats, "downbeats": downbeats, "backend": beat_backend},
+              key=args.beat_backend + _code("beats"))
+    try:  # the tempo-level check of build_bars listens to the accompaniment
+        onset = onset_envelope(rest)
+    except Exception as e:  # noqa: BLE001
+        onset = None
+        log(f"  onset envelope unavailable ({type(e).__name__}): tempo level from the downbeats only")
+    bst = {}
+    bars, ts = build_bars(beats, downbeats, duration, stats=bst, onset=onset)
+    for r in bst.get("tempo_level", []):
+        ev = f"onset 2-beat/1-beat periodicity {r['period_ratio']}, accent kept/dropped {r['accent']}, " \
+             f"downbeats every {r['db_period']} tracked beats, {r['start']:.0f}-{r['end']:.0f} s"
+        if r["halved"]:
+            log(f"  tempo {r['from']:.0f} → {r['to']:.0f} (halved: eighth-note beats; {ev})")
+        else:
+            log(f"  tempo {r['from']:.0f} kept (not halved; {ev})")
+    bpms = sorted(b["bpm"] for b in bars if not b.get("pickup"))
+    tempo = bpms[len(bpms) // 2] if bpms else 90.0
+    log(f"  {len(bars)} bars, {ts}/4, median tempo {tempo:.1f} BPM")
+    timings["A2_beats"] = time.time() - t0
+
+    # ---------------- A3 chords
+    t0 = time.time()
+    chord_backend = None
+    # analysis.chord_source = "stems" only when A3 read the stems; absent = no_vocals, as before,
+    # so the fallbacks (and --chord-source mix) write the same timeline as without this option;
+    # analysis.chord_complexity = --chord-complexity whenever the builtin backend produced the chords
+    chord_src = {}
+    if args.no_chords:
+        log("[A3] chords skipped (--no-chords)")
+        for b in bars:
+            b["chord"] = "N"
+            b["chord_changes"] = [{"at_beat": 0, "chord": "N"}]
+    else:
+        log("[A3] chord recognition")
+        from karastrum.chords import detect_chords, snap_to_bars
+
+        if args.chord_source == "stems":
+            log("  chord source: " + ("htdemucs_6s guitar+piano+other / bass" if stems else f"no_vocals ({why})"))
+        ckey = chord_key(args, stems)
+        cpath = chord_cache(work, stems)
+        deps = [rest] + (list(stems.values()) if stems else [])
+        cc = None if args.force else _cache(cpath, deps, key=ckey)
+        if cc:
+            log(f"  [cache] {cpath.name} ({cc['backend']})")
+            segs, chord_backend = [tuple(s) for s in cc["segments"]], cc["backend"]
+        else:
+            segs, chord_backend = detect_chords(rest, duration, args.chord_backend, log=log, stems=stems,
+                                                complexity=args.chord_complexity)
+            _save(cpath, {"segments": segs, "backend": chord_backend}, key=ckey)
+        # --chord-complexity is a builtin option: other backends are snapped as before
+        complexity = args.chord_complexity if chord_backend == "builtin" else "full"
+        snap_to_bars(segs, bars, complexity=complexity)
+        if chord_backend == "builtin":
+            chord_src["chord_complexity"] = complexity
+        if stems and chord_backend == "builtin":
+            chord_src["chord_source"] = "stems"
+        elif stems:
+            log(f"  chord backend {chord_backend} reads one file: no_vocals")
+        if any("conf" in c for b in bars for c in b["chord_changes"]):
+            chord_src["chord_confidence"] = 1  # bars[i].chord_changes[j].conf (0..1, no conf = certain) and alt
+    timings["A3_chords"] = time.time() - t0
+    return {"bars": bars, "ts": ts, "tempo": tempo, "beat_backend": beat_backend, "chord_backend": chord_backend,
+            "chord_src": chord_src, "timings": timings}
+
+
+def _harmony_child(*a):
+    """harmony_stage in the second process: its log lines are collected and returned with the result (a
+    spawned process on Windows does not inherit the parent's stdout pipe), printed by the parent."""
+    import warnings as _w
+
+    _w.filterwarnings("ignore")
+    lines = []
+    res = harmony_stage(*a, log=lines.append)
+    res["log"] = lines
+    return res
+
+
+class _Done:
+    def __init__(self, value):
+        self.value = value
+
+    def result(self):
+        return self.value
+
+
+class _Harmony:
+    """A2 + A3 running in a spawned process; result() waits, prints its log, falls back to running here."""
+
+    def __init__(self, a):
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        self.a = a
+        self.pool = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+        self.fut = self.pool.submit(_harmony_child, *a)
+
+    def result(self):
+        from concurrent.futures.process import BrokenProcessPool
+
+        t0 = time.time()
+        try:
+            res = self.fut.result()
+        except BrokenProcessPool as e:
+            log(f"  second process failed ({e}); beats and chords run here")
+            return harmony_stage(*self.a)
+        finally:
+            self.pool.shutdown(wait=False, cancel_futures=True)
+        waited = time.time() - t0
+        for line in res.pop("log"):
+            log(line)
+        log(f"  beats and chords came from the second process (A4 waited {waited:.0f} s for it)")
+        return res
+
+
+def start_harmony(parallel, *a):
+    """A2 + A3 in a second process (parallel) or here, now (--jobs 1)."""
+    if parallel:
+        try:
+            return _Harmony(a)
+        except Exception as e:  # noqa: BLE001 - no process pool: run here
+            log(f"  no second process ({type(e).__name__}: {e}); beats and chords run here")
+    return _Done(harmony_stage(*a))
 
 
 def main(argv=None):
@@ -259,13 +398,15 @@ def main(argv=None):
                          "(slower; off, the default: no strum fields in the timeline, chords from no_vocals)")
     ap.add_argument("--capo", type=int, default=0)
     ap.add_argument("--force", action="store_true", help="ignore caches")
+    ap.add_argument("--jobs", default="auto", choices=["auto", "1"],
+                    help="auto = beats and chords (A2, A3) in a second process while the lyrics (A4) are aligned; "
+                         "1 = one after the other in this process")
     ap.add_argument("--offline", default="auto", choices=["auto", "on", "off"],
                     help="Hugging Face offline mode (load cached models without asking the Hub): auto = when every "
                          "model this run needs is downloaded; on = always; off = never")
     args = ap.parse_args(argv)
 
     from karastrum.audio import load_audio, pick_device
-    from karastrum.beats import build_bars, onset_envelope, track_beats
     from karastrum.chordutil import estimate_key, respell
     from karastrum.export import compute_sections, write_ass, write_lrc, write_mst, write_timeline
 
@@ -332,36 +473,17 @@ def main(argv=None):
                             shifts=args.shifts, force=args.force, log=log)
     timings["A1_separation"] = time.time() - t0
 
-    # ---------------- A2 beats / bars
-    t0 = time.time()
-    log("[A2] beats & downbeats")
-    bc = None if args.force else _cache(work / "beats.json", [rest], key=args.beat_backend + _code("beats"))
-    if bc:
-        log(f"  [cache] beats.json ({bc['backend']})")
-        beats, downbeats, beat_backend = bc["beats"], bc["downbeats"], bc["backend"]
-    else:
-        beats, downbeats, beat_backend = track_beats(rest, args.beat_backend, device, log=log)
-        beats, downbeats = [float(b) for b in beats], [float(d) for d in downbeats]
-        _save(work / "beats.json", {"beats": beats, "downbeats": downbeats, "backend": beat_backend},
-              key=args.beat_backend + _code("beats"))
-    try:  # the tempo-level check of build_bars listens to the accompaniment
-        onset = onset_envelope(rest)
-    except Exception as e:  # noqa: BLE001
-        onset = None
-        log(f"  onset envelope unavailable ({type(e).__name__}): tempo level from the downbeats only")
-    bst = {}
-    bars, ts = build_bars(beats, downbeats, duration, stats=bst, onset=onset)
-    for r in bst.get("tempo_level", []):
-        ev = f"onset 2-beat/1-beat periodicity {r['period_ratio']}, accent kept/dropped {r['accent']}, " \
-             f"downbeats every {r['db_period']} tracked beats, {r['start']:.0f}-{r['end']:.0f} s"
-        if r["halved"]:
-            log(f"  tempo {r['from']:.0f} → {r['to']:.0f} (halved: eighth-note beats; {ev})")
-        else:
-            log(f"  tempo {r['from']:.0f} kept (not halved; {ev})")
-    bpms = sorted(b["bpm"] for b in bars if not b.get("pickup"))
-    tempo = bpms[len(bpms) // 2] if bpms else 90.0
-    log(f"  {len(bars)} bars, {ts}/4, median tempo {tempo:.1f} BPM")
-    timings["A2_beats"] = time.time() - t0
+    # ---------------- A2 beats / bars + A3 chords: a second process, in parallel with A4
+    # The htdemucs_6s stems A3 may read are separated here, before: the GPU-heavy separations never overlap
+    # Whisper / wav2vec2 (A4); the second process needs only beat_this (small) and the CPU.
+    stems, why = None, None
+    t_stems = time.time()
+    if not args.no_chords and args.chord_source == "stems":
+        stems, why = chord_stems(audio, work, device, args)
+    t_stems = time.time() - t_stems  # the htdemucs_6s separation counts as A3 (as before)
+    parallel = args.jobs != "1"
+    log("[A2] beats & downbeats" + (", chords in a second process (parallel to the lyrics)" if parallel else ""))
+    harmony = start_harmony(parallel, audio, work, rest, duration, device, args, stems, why)
 
     # ---------------- A4 lyrics arrangement + alignment
     t0 = time.time()
@@ -388,49 +510,12 @@ def main(argv=None):
         _save(work / "align.json", {"lyrics": lyrics, "lang": lang}, key=akey)
     timings["A4_alignment"] = time.time() - t0
 
-    # ---------------- A3 chords
-    t0 = time.time()
-    chord_backend = None
-    # analysis.chord_source = "stems" only when A3 read the stems; absent = no_vocals, as before,
-    # so the fallbacks (and --chord-source mix) write the same timeline as without this option;
-    # analysis.chord_complexity = --chord-complexity whenever the builtin backend produced the chords
-    chord_src = {}
-    if args.no_chords:
-        log("[A3] chords skipped (--no-chords)")
-        for b in bars:
-            b["chord"] = "N"
-            b["chord_changes"] = [{"at_beat": 0, "chord": "N"}]
-    else:
-        log("[A3] chord recognition")
-        from karastrum.chords import detect_chords, snap_to_bars
-
-        stems, why = None, None
-        if args.chord_source == "stems":
-            stems, why = chord_stems(audio, work, device, args)
-            log("  chord source: " + ("htdemucs_6s guitar+piano+other / bass" if stems else f"no_vocals ({why})"))
-        ckey = chord_key(args, stems)
-        cpath = chord_cache(work, stems)
-        deps = [rest] + (list(stems.values()) if stems else [])
-        cc = None if args.force else _cache(cpath, deps, key=ckey)
-        if cc:
-            log(f"  [cache] {cpath.name} ({cc['backend']})")
-            segs, chord_backend = [tuple(s) for s in cc["segments"]], cc["backend"]
-        else:
-            segs, chord_backend = detect_chords(rest, duration, args.chord_backend, log=log, stems=stems,
-                                                complexity=args.chord_complexity)
-            _save(cpath, {"segments": segs, "backend": chord_backend}, key=ckey)
-        # --chord-complexity is a builtin option: other backends are snapped as before
-        complexity = args.chord_complexity if chord_backend == "builtin" else "full"
-        snap_to_bars(segs, bars, complexity=complexity)
-        if chord_backend == "builtin":
-            chord_src["chord_complexity"] = complexity
-        if stems and chord_backend == "builtin":
-            chord_src["chord_source"] = "stems"
-        elif stems:
-            log(f"  chord backend {chord_backend} reads one file: no_vocals")
-        if any("conf" in c for b in bars for c in b["chord_changes"]):
-            chord_src["chord_confidence"] = 1  # bars[i].chord_changes[j].conf (0..1, no conf = certain) and alt
-    timings["A3_chords"] = time.time() - t0
+    # ---------------- collect A2 + A3
+    h = harmony.result()
+    bars, ts, tempo = h["bars"], h["ts"], h["tempo"]
+    beat_backend, chord_backend, chord_src = h["beat_backend"], h["chord_backend"], h["chord_src"]
+    timings.update(h["timings"])
+    timings["A3_chords"] = timings.get("A3_chords", 0.0) + t_stems
 
     # ---------------- key + spelling
     weighted = []
